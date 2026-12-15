@@ -49,9 +49,8 @@ export function setupSupportDialogs(app: App) {
   const aboutDialog = new AboutDialog();
   document.body.appendChild(aboutDialog);
   const fillAbout = () => {
-      const song = quotaStatus('song'), live = quotaStatus('live');
+      const song = quotaStatus('song');
       aboutDialog.songsUsed = song.used; aboutDialog.songsLimit = song.limit;
-      aboutDialog.liveUsed = live.used; aboutDialog.liveLimit = live.limit;
       aboutDialog.dj = djProfile(app.liveMusicHelper.djPersonalityInfo?.name);
   };
   window.addEventListener('show-about', () => {

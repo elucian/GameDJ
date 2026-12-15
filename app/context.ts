@@ -28,8 +28,8 @@ export interface Actions {
   readonly ensureVoiceChannels: () => void;
   /** Songs left this month and a key that may use Lyria 3.5 */
   readonly songsAvailable: () => boolean;
-  /** Back to the live model: Band tab, voice mode off */
-  readonly fallBackToLive: () => void;
+  /** Leave voice mode: Band tab, primary mode DIVERSITY, voice instruments replaced */
+  readonly leaveVoiceMode: () => void;
   /** The DJ hands the voices over (or stays, with a reason) */
   readonly djStepsDownForVoices: (why: string) => void;
   /** The Voice dialog shows what the voice channels hold */

@@ -53,35 +53,6 @@ export function setupStage(app: App) {
       pdjMidi.setMessage(msg, 'info');
   });
 
-  // The warm-up countdown in the display; Stop and Reset end it
-  let warmupInterval: number | null = null;
-  const stopWarmupCountdown = () => { if (warmupInterval) { clearInterval(warmupInterval); warmupInterval = null; } };
-  on(app.liveMusicHelper, 'warmup-started', (e) => {
-      stopWarmupCountdown();
-      const totalMs = e.detail.durationMs;
-      const warmupMs = e.detail.warmupMs;
-      let remainingMs = totalMs;
-
-      const updateMsg = () => {
-          const isTuning = remainingMs > (totalMs - warmupMs);
-          const displaySecs = Math.ceil(remainingMs / 1000);
-          if (isTuning) {
-              pdjMidi.setMessage(`ORCHESTRA TUNING: ${displaySecs}S...`, 'info');
-          } else {
-              pdjMidi.setMessage(`BATON RAISED: ${displaySecs}S...`, 'info');
-          }
-      };
-
-      updateMsg();
-      warmupInterval = window.setInterval(() => {
-          remainingMs -= 1000;
-          if (remainingMs > 0 && (app.liveMusicHelper.playbackState === 'warmup' || app.liveMusicHelper.playbackState === 'preparing')) {
-              updateMsg();
-          } else {
-              clearInterval(warmupInterval!);
-              warmupInterval = null;
-          }
-      }, 1000);
-  });
+  const stopWarmupCountdown = () => {};
   return { stopWarmupCountdown };
 }

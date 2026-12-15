@@ -38,7 +38,7 @@ describe('fidelityTags without instruments', () => {
   });
 });
 
-// --- The live prompts, from the real prompt builder with a fake audio engine and a fake Lyria session ---
+// --- Lyria 3.5 song prompts across all modes (DIVERSITY, QUALITY, VOCALIZATION) ---
 
 /** An object that accepts any call or property, like a Web Audio node */
 function fakeNode(): any {
@@ -56,23 +56,16 @@ const band = (over: Partial<InstrumentSet> = {}): InstrumentSet => ({
   bass: ch('Upright Bass'), rhythm: ch('Drum Kit'), ...over,
 } as InstrumentSet);
 
-type Sent = { text: string; weight: number }[];
-async function build(setup: (h: any) => void) {
+async function makeHelper(setup: (h: any) => void) {
   const { LiveMusicHelper } = await import('../utils/LiveMusicHelper');
   const h: any = new LiveMusicHelper({} as never);
-  const sent: { prompts: Sent; config: Record<string, unknown> }[] = [];
-  h.session = {
-    setWeightedPrompts: async ({ weightedPrompts }: { weightedPrompts: Sent }) => { sent.push({ prompts: weightedPrompts, config: h.lastConfig ?? {} }); },
-    setMusicGenerationConfig: async () => {},
-    resetContext: vi.fn(), play: vi.fn(),
-  };
-  h.setGlobalSettings({ genre: 'Hawaiian', style: 'Hula', key: 'C Major', bpm: 100, meter: '4/4' });
+  h.setGlobalSettings({ genre: 'Jazz', style: 'Cool Jazz', key: 'C Major', bpm: 100, meter: '4/4' });
+  h.setInstruments(band());
   setup(h);
-  await h.refreshSessionPrompts();
-  return { h, last: () => sent[sent.length - 1].prompts, count: () => sent.length };
+  return h;
 }
 
-describe('live prompts', () => {
+describe('Lyria 3.5 all-mode song prompts', () => {
   beforeEach(() => {
     vi.stubGlobal('AudioContext', class { constructor() { return fakeNode(); } });
     vi.stubGlobal('document', { addEventListener: () => {} });
@@ -80,51 +73,45 @@ describe('live prompts', () => {
   });
   afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 
-  const weightOf = (p: Sent, re: RegExp) => p.filter(x => re.test(x.text)).reduce((s, x) => s + x.weight, 0);
-
-  it('asks for the chosen instruments by name, the lead strongest', async () => {
-    const { last } = await build(h => h.setInstruments(band({ lead: ch('Trumpet', { weight: 1.5 }) })));
-    const p = last();
-    expect(p.some(x => /^trio|quartet of Trumpet, Piano, Upright Bass and Drum Kit only/.test(x.text))).toBe(true);
-    const trumpet = weightOf(p, /^Trumpet lead melody/);
-    for (const other of [/^Piano/, /^Upright Bass/, /^Drum Kit/]) expect(trumpet).toBeGreaterThan(weightOf(p, other));
+  it('uses Lyria 3.5 (usesSongModel = true) across DIVERSITY, QUALITY and VOCALIZATION modes', async () => {
+    const h = await makeHelper(() => {});
+    for (const mode of ['DIVERSITY', 'QUALITY', 'VOCALIZATION'] as const) {
+      h.setGenerationMode(mode);
+      expect(h.usesSongModel).toBe(true);
+    }
   });
 
-  it('weighs the instruments at least as much as the genre text', async () => {
-    const { last } = await build(h => h.setInstruments(band()));
-    const p = last();
-    const instruments = weightOf(p, /only|Trumpet lead|^Piano|^Upright Bass|^Drum Kit/);
-    const genre = weightOf(p, /Hula|authentic traditional|classic typical/);
-    expect(instruments).toBeGreaterThanOrEqual(genre * 2);
-    expect(p.map(x => x.text).join(' ')).not.toMatch(/ukulele|slack key/i);
+  it('builds an instrumental prompt with adventurous direction in DIVERSITY mode', async () => {
+    const h = await makeHelper(helper => helper.setGenerationMode('DIVERSITY'));
+    const prompt = h.buildSongPrompt();
+    expect(prompt).toContain('instrumental piece with no vocals');
+    expect(prompt).toContain('Instruments (only these): Trumpet, Piano, Upright Bass, Drum Kit.');
+    expect(prompt).toMatch(/adventurous, varied phrasing/i);
   });
 
-  it('sends fewer prompts while the DJ performs live', async () => {
-    const knobs = (h: any) => {
-      h.setInstruments(band());
-      h.setWeightedPrompts(new Map(['Dynamics', 'Groove', 'Attack', 'Ornamentation', 'Staccato'].map((t, i) => [`k${i}`, { promptId: `k${i}`, text: t, weight: 1.6 - i * 0.2, volume: 0.5, color: '#fff' }])));
-    };
-    const normal = await build(knobs);
-    const normalCount = normal.last().length;
-    vi.resetModules();
-    const live = await build(h => { knobs(h); h.conductorMode = true; h.playbackState = 'recording'; });
-    const p = live.last();
-    expect(p.length).toBeLessThan(normalCount);
-    expect(p.some(x => /high fidelity/.test(x.text))).toBe(false);
-    expect(p.filter(x => /dynamic range|groove|percussive|ornamented|staccato/.test(x.text)).length).toBeLessThanOrEqual(2);
-    for (const x of p) expect(Math.abs(x.weight * 10 - Math.round(x.weight * 10))).toBeLessThan(1e-6); // 0.1 steps
+  it('builds an instrumental prompt with studio production direction in QUALITY mode', async () => {
+    const h = await makeHelper(helper => helper.setGenerationMode('QUALITY'));
+    const prompt = h.buildSongPrompt();
+    expect(prompt).toContain('instrumental piece with no vocals');
+    expect(prompt).toMatch(/cohesive, polished studio production/i);
   });
 
-  it('starts every recording from a clean context, with the DJ\'s first section already on the channels', async () => {
-    const { h } = await build(h => { h.setInstruments(band()); });
-    // connect() closes the old session first, then opens a new one: the fake hands out the same object again
-    const session = h.session;
-    session.close = vi.fn();
-    h.ai = { live: { music: { connect: async () => session } } };
-    await h.connect();
-    expect(session.resetContext).toHaveBeenCalledOnce();
-    expect(session.play).toHaveBeenCalledOnce();
-    // The reset comes before the music starts
-    expect(session.resetContext.mock.invocationCallOrder[0]).toBeLessThan(session.play.mock.invocationCallOrder[0]);
+  it('builds a vocal song prompt with lyrics in VOCALIZATION mode', async () => {
+    const h = await makeHelper(helper => {
+      helper.setGenerationMode('VOCALIZATION');
+      helper.setInstruments(band({ lead: ch('Solo Female') }));
+      helper.setLyrics('[Verse 1]\nMidnight lights along the bay', 'English', false);
+    });
+    const prompt = h.buildSongPrompt();
+    expect(prompt).toContain('song with vocals');
+    expect(prompt).toContain('Vocals:');
+    expect(prompt).toContain('Midnight lights along the bay');
+  });
+
+  it('routes record() directly to renderSong() instead of the retired live model', async () => {
+    const h = await makeHelper(helper => helper.setGenerationMode('DIVERSITY'));
+    const spy = vi.spyOn(h, 'renderSong').mockResolvedValue(true);
+    await h.record();
+    expect(spy).toHaveBeenCalledOnce();
   });
 });

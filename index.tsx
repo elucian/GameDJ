@@ -61,14 +61,13 @@ function main() {
           get replaceVocalInstruments() { return replaceVocalInstruments; },
           get ensureVoiceChannels() { return ensureVoiceChannels; },
           get songsAvailable() { return songsAvailable; },
-          get fallBackToLive() { return fallBackToLive; },
+          get leaveVoiceMode() { return leaveVoiceMode; },
           get djStepsDownForVoices() { return djStepsDownForVoices; },
           get syncVoiceDialog() { return syncVoiceDialog; },
       },
   };
   
   let autoLoopCountdownTimer: number | null = null;
-  let autoLoopSecondsRemaining = 20;
 
   const cancelAutoLoop = () => {
     if (autoLoopCountdownTimer) {
@@ -78,25 +77,6 @@ function main() {
           pdjMidi.setMessage("RECORDING READY", "info");
       }
     }
-  };
-
-  const startAutoLoopGracePeriod = () => {
-    if (liveMusicHelper.isLooping) return; 
-    cancelAutoLoop();
-    autoLoopSecondsRemaining = 20;
-    pdjMidi.setMessage(`RECORDING READY. AUTO-LOOP IN ${autoLoopSecondsRemaining}S...`, 'info');
-    
-    autoLoopCountdownTimer = window.setInterval(() => {
-      autoLoopSecondsRemaining--;
-      if (autoLoopSecondsRemaining > 0) {
-        pdjMidi.setMessage(`RECORDING READY. AUTO-LOOP IN ${autoLoopSecondsRemaining}S...`, 'info');
-      } else {
-        cancelAutoLoop();
-        liveMusicHelper.setLoop(true);
-        liveMusicHelper.playRecording(0);
-        pdjMidi.setMessage("AUTO-LOOP ENGAGED", "info");
-      }
-    }, 1000);
   };
 
   pdjMidi.setPrompts(initialPrompts);
@@ -263,8 +243,8 @@ function main() {
   syncVoiceBlocked();
   // Voices need a Lyria 3.5 song (the song quota and a key that may use it)
   const songsAvailable = () => liveMusicHelper.songQuotaOk && !liveMusicHelper.songModelBlocked;
-  // Fall back to the live model: Band tab selected, voice mode off (as when the voice dialog is cancelled)
-  const fallBackToLive = () => {
+  // Leave voice mode: Band tab selected, voice mode off (as when the voice dialog is cancelled)
+  const leaveVoiceMode = () => {
       if (rightSidebar.currentTab !== 'Band') rightSidebar.switchTab('Band');
       liveMusicHelper.setGenerationMode('DIVERSITY');
       leftSidebar.primaryMode = 'DIVERSITY';
@@ -497,26 +477,6 @@ function main() {
       liveMusicHelper.setFades(fadeIn, fadeOut);
   }));
 
-  // The auto-loop countdown only follows a recording that ran to its end by itself. After a manual stop (or reset)
-  // the music stays stopped.
-  let autoLoopAllowed = false;
-  on(liveMusicHelper, 'recording-finished-auto', () => {
-      autoLoopAllowed = true;
-      deactivateDj();
-      const isLooping = liveMusicHelper.isLooping;
-      if (isLooping) pdjMidi.setMessage("LOOP REPLAY IN 5S...", "info");
-      else pdjMidi.setMessage("RECORDING FINISHED", "info");
-  });
-
-  on(liveMusicHelper, 'recording-available', () => {
-      deactivateDj();
-      timeline.hasRecording = true; 
-      leftSidebar.hasRecording = true;
-      if (autoLoopAllowed) startAutoLoopGracePeriod();
-      else pdjMidi.setMessage("RECORDING READY", "info");
-      autoLoopAllowed = false;
-  });
-
   on(liveMusicHelper, 'recording-cleared', () => {
       timeline.hasRecording = false;
       leftSidebar.hasRecording = false;
@@ -552,22 +512,10 @@ function main() {
   }));
   
   // A take stopped (Stop or Reset) within 15 seconds of its sound starting was not liked: the song goes back to the
-  // quota (up to 5 times a day). After 15 seconds it stays counted. The sound starts when a live take leaves its warm-up (recording) or
-  // when a rendered song begins to play.
+  // quota (up to 5 times a day). After 15 seconds it stays counted. The sound starts when the rendered song begins to play.
   const TAKE_GRACE_MS = 15000;
-  type Take = { kind: 'song' | 'live'; soundAt: number | null; localRecorded: boolean };
+  type Take = { kind: 'song'; soundAt: number | null; localRecorded: boolean };
   let take = null as Take | null;
-  /** The live take could not start (Lyria RealTime busy, over its limit, or gone): nothing was delivered, so it is not charged. */
-  const failTake = (message: string) => {
-      const t = take; take = null;
-      if (t) {
-          refundQuota(t.kind);
-          if (t.localRecorded) unrecordUsage(t.kind);
-          syncVoiceBlocked();
-      }
-      pdjMidi.setMessage(message, 'error');
-      toastMessage.show(message);
-  };
   const giveBackTake = async () => {
       const t = take; take = null;
       if (!t) return;
@@ -578,11 +526,9 @@ function main() {
       }
       if (t.localRecorded) unrecordUsage(t.kind);
       syncVoiceBlocked();
-      pdjMidi.setMessage(t.kind === 'song' ? 'STOPPED WITHIN 15S: SONG GIVEN BACK' : 'STOPPED WITHIN 15S: TAKE GIVEN BACK', 'info');
+      pdjMidi.setMessage('STOPPED WITHIN 15S: SONG GIVEN BACK', 'info');
   };
 
-  // A Quality song failed: the next take is recorded live once (the song model may work again for the take after)
-  let forceLiveTake = false;
   on(leftSidebar, 'record', async () => {
       if (lyricsBusy) { pdjMidi.setMessage('WORKING: LYRICS ARE BEING WRITTEN', 'info'); return; }
       cancelAutoLoop();
@@ -606,59 +552,36 @@ function main() {
           pdjMidi.setMessage("ERROR: NO ACTIVE CHANNELS", "error");
           return;
       }
-      // The resting DJ takes the controls again (it plans the take: live, a song, or the vocal performance)
+      // The resting DJ takes the controls again (it plans the take: instrumental arrangement or vocal performance)
       wakeDj();
-      // Voice mode with a voice or choir on stage: Lyria RealTime cannot sing words, so the take is rendered
-      // as a whole song (instruments, singers and lyrics) by Lyria 3.5
-      let kind: 'song' | 'live' = liveMusicHelper.usesSongModel && !forceLiveTake ? 'song' : 'live';
-      forceLiveTake = false;
-      if (kind === 'song') {
-          const q = await reserveQuota('song');
-          if (!q.ok) {
-              // Monthly song quota used up: fall back to the live model, with the Band and without the voice mode
-              toastMessage.show(`${q.message} Falling back to live model.`);
-              pdjMidi.setMessage('MONTHLY QUOTA USED UP: FALLBACK TO LIVE MODEL', 'error');
-              fallBackToLive();
-              kind = 'live';
-          }
-      }
-      if (kind === 'live') {
-          const q = await reserveQuota('live');
-          if (!q.ok) { quotaBlocked(q.message); return; }
-      }
-      take = { kind, soundAt: null, localRecorded: false };
-      if (kind === 'song') {
-          // A song with voices cannot be arranged by the DJ: it steps down (button unselected). An instrumental
-          // Quality song is arranged by the DJ up front (renderSong asks it for a plan) and the DJ stays on.
-          // With the DJ on, renderSong asks it for the plan: the arrangement of an instrumental, or the vocal
-          // performance of a song with voices. The DJ stays on.
-          if (liveMusicHelper.conductorMode && liveMusicHelper.songHasVoices) {
-              pdjMidi.setMessage(`DJ ${(liveMusicHelper.djPersonalityInfo?.name || '').toUpperCase()} ARRANGES THE VOCAL PERFORMANCE`, 'info');
-          }
-          // The dialog's lyrics and language are what gets sung, also when they were not applied yet
-          if (liveMusicHelper.songHasVoices) {
-              const lang = vocalDialog.language;
-              if (vocalDialog.vocalText.trim() && vocalDialog.vocalText !== liveMusicHelper.lyricsText) {
-                  liveMusicHelper.setLyrics(vocalDialog.vocalText, lang !== 'Auto' ? lang : undefined, false);
-              } else if (lang !== 'Auto') liveMusicHelper.lyricsLanguage = lang;
-          }
-          updateSongDuration();
-          liveMusicHelper.renderSong();
+      // All modes (DIVERSITY, QUALITY, VOCALIZATION) render through Lyria 3.5
+      const q = await reserveQuota('song');
+      if (!q.ok) {
+          quotaBlocked(q.message);
           return;
       }
-      // A live take cannot sing words: voice instruments left on the channels would only babble
-      replaceVocalInstruments();
-      recordUsage('live');
-      if (take) take.localRecorded = true;
-      try {
-          await liveMusicHelper.record();
-      } catch (err) {
-          // The -exp model may answer 429 (quota exceeded / busy) or 404 (deprecated): say so, and do not charge the take
-          const msg = err instanceof Error ? err.message : String(err);
-          failTake(/429|quota|rate|exhaust|busy/i.test(msg) ? 'LYRIA REALTIME IS BUSY OR OVER ITS FREE LIMIT. TRY AGAIN LATER (NOT COUNTED)'
-              : /404|not found|deprecat|no longer/i.test(msg) ? 'LYRIA REALTIME MODEL IS NOT AVAILABLE NOW (NOT COUNTED)'
-              : `LIVE TAKE COULD NOT START: ${msg.slice(0, 60).toUpperCase()} (NOT COUNTED)`);
+      take = { kind: 'song', soundAt: null, localRecorded: false };
+      if (liveMusicHelper.conductorMode) {
+          const djName = (liveMusicHelper.djPersonalityInfo?.name || '').toUpperCase();
+          pdjMidi.setMessage(
+              liveMusicHelper.songHasVoices
+                  ? `DJ ${djName} ARRANGES THE VOCAL PERFORMANCE`
+                  : `DJ ${djName} ARRANGES THE LYRIA 3.5 SONG`,
+              'info'
+          );
       }
+      if (liveMusicHelper.songHasVoices) {
+          // The dialog's lyrics and language are what gets sung, also when they were not applied yet
+          const lang = vocalDialog.language;
+          if (vocalDialog.vocalText.trim() && vocalDialog.vocalText !== liveMusicHelper.lyricsText) {
+              liveMusicHelper.setLyrics(vocalDialog.vocalText, lang !== 'Auto' ? lang : undefined, false);
+          } else if (lang !== 'Auto') liveMusicHelper.lyricsLanguage = lang;
+          updateSongDuration();
+      } else {
+          // Instrumental modes (DIVERSITY / QUALITY) never leave voice instruments on the channels
+          replaceVocalInstruments();
+      }
+      liveMusicHelper.renderSong();
   });
 
   on(liveMusicHelper, 'song-render-started', ((e) => {
@@ -711,20 +634,10 @@ function main() {
       refundQuota('song'); // nothing was delivered: the song goes back to the quota
       take = null;
       if (blocked) {
-          // The API key may not use Lyria 3.5 (free tier): no songs, so no voice mode either. The take is recorded
-          // live with the band (as when the song quota is used up)
           syncVoiceBlocked();
-          if (liveMusicHelper.generationMode === 'VOCALIZATION') fallBackToLive();
-          pdjMidi.setMessage('LYRIA 3.5 NOT AVAILABLE ON THIS API KEY (PAID TIER NEEDED): RECORDING LIVE', 'error');
-          leftSidebar.dispatchEvent(new CustomEvent('record'));
-          return;
-      }
-      // An instrumental Quality song failed: the real-time generator records the take instead (a live take cannot sing,
-      // so a song with voices only reports the error)
-      if (liveMusicHelper.generationMode === 'QUALITY' && !liveMusicHelper.songHasVoices) {
-          pdjMidi.setMessage(`SONG FAILED: RECORDING LIVE INSTEAD (${reason.slice(0, 50).toUpperCase()})`, 'error');
-          forceLiveTake = true;
-          leftSidebar.dispatchEvent(new CustomEvent('record'));
+          const msg = 'LYRIA 3.5 NOT AVAILABLE ON THIS API KEY (PAID TIER OR QUOTA LIMIT)';
+          pdjMidi.setMessage(msg, 'error');
+          toastMessage.show(msg);
           return;
       }
       pdjMidi.setMessage(`SONG FAILED: ${reason.slice(0, 80).toUpperCase()}`, 'error');
@@ -779,9 +692,8 @@ function main() {
       rightSidebar.setVoiceInstruments({ [LYRIA_VOICE_CHANNELS.solo]: [kinds[Math.floor(Math.random() * kinds.length)]] });
   };
 
-  // Right-hand panel: the prompt last sent to Lyria first, then the instruments it names (voices and lyrics in voice mode)
+  // Right-hand panel: the prompt last sent to Lyria 3.5 first, then the instruments it names (voices and lyrics in voice mode)
   let lastPromptText = '';
-  let appliedGuidance: number | null = null;
   const refreshPromptPanel = () => {
       // Voice settings only exist while the voice master mode is on
       const voiceOn = liveMusicHelper.generationMode === 'VOCALIZATION';
@@ -799,16 +711,13 @@ function main() {
       const instruments = [...new Set((Object.values(rightSidebar.settings) as ChannelState[])
           .filter(ch => ch.active && ch.visible !== false && ch.instrument && promptLower.includes(ch.instrument.toLowerCase()))
           .map(ch => ch.instrument))].join(', ');
-      // Guidance: what Lyria really has, and where the DJ is heading while it eases there
-      const intended = liveMusicHelper.intendedGuidance;
-      const guidance = appliedGuidance === null ? '[GUIDANCE waiting] ' : `[GUIDANCE ${appliedGuidance.toFixed(1)}${Math.abs(intended - appliedGuidance) >= 0.1 ? ` → ${intended.toFixed(1)}` : ''}] `;
       if (panelsCleared) { pdjMidi.setPromptInfo({ voices: '', lyrics: '', prompt: '', instruments: '' }); return; }
-      pdjMidi.setPromptInfo({ voices, lyrics, instruments, prompt: guidance + lastPromptText });
+      pdjMidi.setPromptInfo({ voices, lyrics, instruments, prompt: lastPromptText });
   };
-  // Dice and reset empty both top text panels; the right one fills again with the next prompt sent to Lyria
+  // Dice and reset empty both top text panels; the right one fills again with the next prompt sent to Lyria 3.5
   let panelsCleared = false;
   const clearTopPanels = () => {
-      panelsCleared = true; lastPromptText = ''; appliedGuidance = null;
+      panelsCleared = true; lastPromptText = '';
       pdjMidi.clearPanels();
       refreshPromptPanel();
       updatePlayerStatus();
@@ -833,56 +742,22 @@ function main() {
       if (locked) pdjMidi.setMessage(`SEED LOCKED: ${seed}`, 'info');
   }));
   on(rightSidebar, 'seed-lock-changed', ((e) => liveMusicHelper.setSeedLock(e.detail)));
-  // A rejected prompt was rewritten (or dropped) on the fly
-  on(liveMusicHelper, 'prompt-improved', ((e) => {
-      const { from, to, how } = e.detail;
-      const short = (t: string) => (t.length > 40 ? t.slice(0, 37) + '...' : t);
-      pdjMidi.setMessage(to ? `PROMPT REWRITTEN (${how}): ${short(from)} → ${short(to)}` : `PROMPT DROPPED: ${short(from)}`, 'info');
-      if (import.meta.env.DEV) console.info('[Lyria] prompt improved:', { from, to, how });
-  }));
-  on(liveMusicHelper, 'prompt-filtered', ((e) => {
-      const { text, filteredReason, payload, config } = e.detail;
-      // Dev mode: keep a log of every rejected prompt with the full payload it was part of (window.__lyriaFiltered).
-      // Lyria's reason is always the same boilerplate ("...check the documentation..."), so that advice is cut and only
-      // the rejected prompt and any specific reason remain.
-      if (import.meta.env.DEV) {
-          const reason = (filteredReason || '').split(/(?<=[.!?])\s+/).filter(s => !/documentation|guidelines|learn more|try again/i.test(s)).join(' ').trim();
-          (window.__lyriaFiltered ||= []).push({ at: new Date().toISOString(), text, reason, payload, config });
-          console.warn(`[Lyria] prompt failed: "${text}"${reason ? ' | ' + reason : ''}`, '| payload:', payload, '| config:', config);
-      }
-      pdjMidi.setMessage('PROMPT FAILED, CORRECTING...', 'error');
-  }));
-  on(liveMusicHelper, 'config-applied', ((e) => {
-      appliedGuidance = e.detail.guidance;
-      refreshPromptPanel();
-  }));
-  on(liveMusicHelper, 'config-failed', ((e) => {
-      pdjMidi.setMessage(`LYRIA CONFIG REJECTED: ${e.detail}`, 'error');
-  }));
-  on(liveMusicHelper, 'prompts-sent', ((e) => {
-      const { prompts } = e.detail;
-      panelsCleared = false;
-      lastPromptText = [...prompts].sort((a, b) => b.weight - a.weight).map(p => `${p.text} (${p.weight.toFixed(1)})`).join(' • ');
-      refreshPromptPanel();
-  }));
 
   const { applyDialogVoices, placeVoices, syncVoiceDialog, voiceOffToDiversity } = setupVoices(app);
 
   on(rightSidebar, 'tab-changed', (e) => {
-      // The tab only changes the prompts (orchestra / voices or band). Live takes always stream from the realtime
-      // model; Lyria 3.5 is a song model that renderSong() calls on its own, it cannot stream (the take is silent).
+      // The tab changes the channel lineup (orchestra / voices or band); all modes render with Lyria 3.5.
       pdjMidi.setMessage(e.detail === 'Lyria' ? 'LYRIA TAB: ORCHESTRA CHANNELS' : 'BAND TAB: BAND CHANNELS', 'info');
   });
-  // The DJ plays music without voices: it never touches the Voice dialog. Activating it turns the voice off and sets
-  // the primary mode to DIVERSITY (the DJ conducts live), except QUALITY with songs left in the quota: the DJ then
-  // arranges each take as a Lyria 3.5 song. Voice channels leave the stage either way.
+  // The DJ plays instrumental music without voices outside VOCALIZATION: it keeps QUALITY or DIVERSITY, and in both
+  // modes arranges the take as a Lyria 3.5 song. Voice channels leave the stage either way.
   const stripVoicesForDj = (quiet = false) => {
       const was = liveMusicHelper.generationMode;
-      const keepQuality = was === 'QUALITY' && liveMusicHelper.songQuotaOk && !liveMusicHelper.songModelBlocked;
+      const keepQuality = was === 'QUALITY';
       voiceOffToDiversity(false, keepQuality);
       if (quiet) return;
       if (keepQuality) pdjMidi.setMessage('DJ: QUALITY MODE, THE DJ ARRANGES A LYRIA 3.5 SONG', 'info');
-      else if (was !== 'DIVERSITY') pdjMidi.setMessage('DJ: VOICE OFF, MODE DIVERSITY', 'info');
+      else if (was !== 'DIVERSITY') pdjMidi.setMessage('DJ: VOICE OFF, MODE DIVERSITY (LYRIA 3.5)', 'info');
   };
   // Voices chosen while the DJ is on (voice mode, Voice dialog, a voice instrument): the DJ stays and arranges the
   // vocal performance of the Lyria 3.5 song (it never changes the voices or the lyrics). Without songs left it steps down.
@@ -1240,7 +1115,6 @@ function main() {
         audioAnalyser.start();
     } else if (playbackState === 'recording') {
         audioAnalyser.start();
-        if (take && take.kind === 'live' && take.soundAt === null) take.soundAt = Date.now(); // the take is audible now
         const keyDisplay = topToolbar.key.replace('Major', 'major').replace('Minor', 'minor');
         const msg = `RECORDING: (${topToolbar.genre}, ${topToolbar.musicStyle} ${topToolbar.currentMood}, KEY ${keyDisplay}, ${topToolbar.bpm} BPM ${topToolbar.meter})`;
         pdjMidi.setMessage(msg, "info");
@@ -1257,13 +1131,6 @@ function main() {
             updatePlayerStatus();
         }
     }
-  }));
-
-  // An API error before the take became audible (the session broke while starting): not counted
-  on(liveMusicHelper, 'dj-vocal-message', ((e) => {
-      if (take && take.kind === 'live' && take.soundAt === null && e.detail?.type === 'error' && /^API Error/.test(String(e.detail?.text))) {
-          failTake('LYRIA REALTIME STOPPED BEFORE THE TAKE STARTED (NOT COUNTED)');
-      }
   }));
 
   on(audioAnalyser, 'audio-levels-changed', ((e) => {

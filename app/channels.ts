@@ -37,7 +37,7 @@ export function setupChannels(app: App) {
       if (voiceOnStage && !act.songsAvailable()) {
           // No songs left: a voice cannot be sung, it leaves the stage
           hadVoiceOnStage = false;
-          if (app.liveMusicHelper.generationMode === 'VOCALIZATION') act.fallBackToLive(); else act.replaceVocalInstruments([], true);
+          if (app.liveMusicHelper.generationMode === 'VOCALIZATION') act.leaveVoiceMode(); else act.replaceVocalInstruments([], true);
           pdjMidi.setMessage('NO SONGS LEFT: VOICES NOT AVAILABLE', 'error');
       } else {
           if (voiceOnStage && !hadVoiceOnStage) act.djStepsDownForVoices('A VOICE IS ON STAGE');

@@ -75,7 +75,7 @@ export class SupportDialog extends LitElement {
         <div class="dialog" role="dialog" aria-label="Support GameDJ">
           <button class="close" title="Close" @click=${this.close}>✕</button>
           <div class="head">
-            <h2>Unlock extra voice songs and help keep GameDJ running</h2>
+            <h2>Unlock extra songs and help keep GameDJ running</h2>
             <div class="lead">We grant a free quota of ${freeSongsPerMonth()} songs per month. Make a donation to top up.</div>
           </div>
           ${extra > 0 ? html`<div class="balance">Your extra songs: <b>${extra}</b></div>` : ''}

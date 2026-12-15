@@ -20,8 +20,8 @@ const env = process.env;
 const REDIS_URL = env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL || env.REDIS_KV_REST_API_URL || '';
 const REDIS_TOKEN = env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN || env.REDIS_KV_REST_API_TOKEN || '';
 const COOKIE = 'gdj_sid';
-// Lyria 3 song models, tried in order: an unknown model id falls back to the next one
-const SONG_MODELS = ['lyria-3.5', 'lyria-3-pro-preview'];
+// Lyria 3.5 song model (used for all generation modes)
+const SONG_MODEL = 'lyria-3.5';
 const RENDER_TIMEOUT_MS = 290000;
 
 const hmac = (data: string) => createHmac('sha256', SECRET).update(data).digest('hex');
@@ -69,18 +69,13 @@ export default async function handler(req: any, res: any) {
     } catch { res.status(503).json({ error: 'quota backend unavailable' }); return; }
   }
 
-  const ai = new GoogleGenAI({ apiKey: SONG_KEY });
+  const ai = new GoogleGenAI({ apiKey: SONG_KEY, apiVersion: 'v1beta' });
   let interaction: any = null;
   let lastError: any = null;
-  for (const model of SONG_MODELS) {
-    try {
-      interaction = await (ai as any).interactions.create({ model, input: prompt }, { timeout: RENDER_TIMEOUT_MS });
-      break;
-    } catch (e: any) {
-      lastError = e;
-      // Only an unknown model moves on to the next one; anything else (safety, quota) is final
-      if (!/not.?found|404|unsupported|invalid.*model/i.test(String(e?.message || e))) break;
-    }
+  try {
+    interaction = await (ai as any).interactions.create({ model: SONG_MODEL, input: prompt }, { timeout: RENDER_TIMEOUT_MS });
+  } catch (e: any) {
+    lastError = e;
   }
   if (!interaction) {
     const message = String(lastError?.message || lastError || 'No response from Lyria').slice(0, 400);

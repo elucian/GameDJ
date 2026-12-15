@@ -14,9 +14,6 @@ export class AboutDialog extends LitElement {
   /** Lyria 3.5 songs this month: used / limit */
   @property({ type: Number }) songsUsed = 0;
   @property({ type: Number }) songsLimit = 3;
-  /** Live takes this week: used / limit */
-  @property({ type: Number }) liveUsed = 0;
-  @property({ type: Number }) liveLimit = 5;
   /** The DJ on deck (there is always one): id for the portrait and the votes, name, country, age, tagline */
   @property({ attribute: false }) dj: { id: string; name: string; country: string; age: number; tagline: string } | null = null;
 
@@ -91,7 +88,7 @@ export class AboutDialog extends LitElement {
           ${this.renderDj()}
           <div>
             <div class="quota">Your Quota: <span class="n">${this.songsUsed}/${this.songsLimit}</span> songs</div>
-            <div class="quota-sub">Live takes this week: ${this.liveUsed}/${this.liveLimit}</div>
+            <div class="quota-sub">Powered by Lyria 3.5</div>
           </div>
           <div class="copy">Copyright (c) 2026 Sage-Code<br>(<a href="https://sagecode.org" target="_blank" rel="noopener">https://sagecode.org</a>)</div>
           <div class="copy credits">MP3 export uses <a href="https://lame.sourceforge.io" target="_blank" rel="noopener">LAME</a> (lamejs, <a href="/licenses/lamejs-LICENSE.txt" target="_blank" rel="noopener">LGPL</a>)</div>

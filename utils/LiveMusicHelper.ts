@@ -4,10 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
 */
 import type { PlaybackState, Prompt, InstrumentSet, MusicGenerationMode, PlaybackSnapshot, ChannelKey } from '../types';
-import { AudioChunk, GoogleGenAI, LiveMusicSession, MusicGenerationMode as SdkMusicGenerationMode, type LiveMusicFilteredPrompt, type LiveMusicGenerationConfig, type WeightedPrompt } from '@google/genai';
-import { decode, decodeAudioData } from './audio';
-import { throttle } from './throttle';
-import { PromptGuard, type PromptImprovement } from './PromptGuard';
+import { GoogleGenAI } from '@google/genai';
+import { decode } from './audio';
 import type { NoDetail } from './events';
 import { uiSounds } from './UISounds';
 import { StereoStage } from './StereoStage';
@@ -15,8 +13,8 @@ import { SafetyLimiter } from './SafetyLimiter';
 import { channelsOf, encodeMp3InWorker, encodeWav, planExport, type ExportFormat } from './AudioExport';
 import { takeSongTicket } from './UserQuota';
 import { moodPhrase } from '../constants/moods';
-import { AUTO_PHRASE_BARS, FOLK_ARC, MODERN_ARC, PHRASE_CUES, applyArrangingHabits, formForLength, type ArcSection, type Formation, type PerformancePlanStage } from '../music/songForm';
-import { GENRE_SONG_BRIEF, NON_DIATONIC_GENRES, VOICE_PERSONAS, describeVoice, fidelityLines, fidelityTags, isTraditionalGenre, isVocalInstrument, pickOne, scaleForKey } from '../music/vocabulary';
+import { applyArrangingHabits, formForLength, type Formation, type PerformancePlanStage } from '../music/songForm';
+import { GENRE_SONG_BRIEF, VOICE_PERSONAS, describeVoice, fidelityLines, isVocalInstrument, pickOne } from '../music/vocabulary';
 import { djKnobBias, getDjKnobLimit, type DjPersonality } from '../music/djRules';
 import { clampChannelWeight, stageChannelWeight } from '../constants/channelWeights';
 
@@ -39,34 +37,10 @@ const CONFLICTING_KNOBS: [string, string][] = [
 const MELODIC_CHANNELS: ChannelKey[] = ['lead', 'alto', 'harmonic'];
 // Channel weights (0..1 slider scale) per formation: the featured voice leads, the rest support.
 const FORMATION_SUPPORT_WEIGHT: Record<Formation, number> = { solo: 0, duet: 0.9, trio: 0.8, quartet: 0.75, full: 0.7 };
-// Prompt weights (Lyria normalises them, so only the proportions count). The genre + style prompt is the single
-// strongest one so it always shapes the music; the instrument list comes next, then each channel, then the knobs.
-const GENRE_PROMPT_WEIGHT = 3.5;
-// The instruments weigh as much as the genre: the ensemble line is level with it, and each channel adds its own prompt on top.
-const ENSEMBLE_PROMPT_WEIGHT = 3.5;
-// Per channel (multiplied by the channel slider, which runs to 1.5 for the lead): the lead is the strongest.
-const CHANNEL_PROMPT_WEIGHT: Record<ChannelKey, number> = { lead: 2.4, alto: 2.0, harmonic: 1.8, bass: 1.9, rhythm: 1.9 };
-// The genre's authenticity tags are colour: well under the genre and the instruments.
-const FIDELITY_TAG_WEIGHTS = [1.3, 1.0];
-// While the DJ performs live, Lyria gets fewer and steadier updates (it stutters when the prompts keep changing):
-// the slow drift of knobs and weights is sent at most this often (a new section still goes at once) ...
-const DJ_REFRESH_MS = 4000;
-// ... with only this many knob phrases beside the genre, the instruments and the mood ...
-const LEAN_MAX_KNOB_PROMPTS = 2;
-// ... and weights rounded to this step, so a tiny drift sends nothing.
-const LEAN_WEIGHT_STEP = 0.1;
-// Knob prompts are colour only: at full knob (2) they reach 1.0, never above the instruments.
-const KNOB_PROMPT_SCALE = 0.5;
-// Voice mode with a voice on stage: the singer is the main prompt and the instruments accompany it.
-const VOICE_PROMPT_WEIGHT = 3.0;
-const ACCOMPANIMENT_SCALE = 0.6;
-// Guidance never drops under the Lyria default, otherwise the model ignores genre and instruments (noise).
-// The Guidance knob only raises it; voices and locked channels raise the floor further.
+// Guidance floor for DJ arrangement targets.
 const GUIDANCE_FLOOR = 4.0;
 const VOICE_GUIDANCE_FLOOR = 4.5;
-// The only model that streams live music (record, DJ, play). The Lyria 3 song models (api/song.ts) only render finished files.
-const REALTIME_MODEL = 'models/lyria-realtime-exp';
-// A full song takes a while to render
+// A full Lyria 3.5 song takes a while to render (all modes render through api/song.ts).
 const SONG_RENDER_TIMEOUT_MS = 300000;
 
 // What each knob asks Lyria for. A bare word like "Groove" is vague to the model; these describe playing
@@ -93,10 +67,6 @@ const KNOB_PHRASES: Record<string, string> = {
     'atmosphere':    'atmospheric, ethereal',
     'authenticity':  'authentic {style}, traditional {genre}'
 };
-// Lyria topK (1..1000, default 40) is driven by the Variation knob: 0 = Lyria default, full knob (2) = 250.
-const LYRIA_TOPK_DEFAULT = 40;
-const LYRIA_TOPK_KNOB_MAX = 250;
-
 interface RecordingSegment {
     startTime: number;
     duration: number;
@@ -105,15 +75,10 @@ interface RecordingSegment {
 
 export interface SentPrompt { text: string; weight: number }
 
-/** The app's generation modes as the SDK's enum (same names) */
-const SDK_MODE: Record<MusicGenerationMode, SdkMusicGenerationMode> = {
-  QUALITY: SdkMusicGenerationMode.QUALITY, DIVERSITY: SdkMusicGenerationMode.DIVERSITY, VOCALIZATION: SdkMusicGenerationMode.VOCALIZATION,
-};
-
 /** What the main bar tells the engine (each field only when it changes) */
 export interface GlobalSettings { genre?: string; style?: string; key?: string; mode?: 'Natural' | 'Minor'; bpm?: number; meter?: string }
 
-/** A Lyria 3 interaction as /api/song returns it: the audio and text may sit in steps, outputs or output_audio */
+/** A Lyria 3.5 interaction as /api/song returns it: the audio and text may sit in steps, outputs or output_audio */
 interface SongContentBlock { type?: string; data?: string; mime_type?: string; mimeType?: string; text?: string }
 interface SongInteraction {
   steps?: { type?: string; content?: SongContentBlock[] }[];
@@ -130,20 +95,11 @@ export interface LiveMusicHelperEvents {
   /** The vocal direction being sung, null when it ends */
   'vocal-signal-received': string | null;
   'seed-changed': { seed: number | null; locked: boolean };
-  'prompt-improved': PromptImprovement;
-  'prompt-filtered': LiveMusicFilteredPrompt & { payload: unknown; config: unknown };
-  'config-applied': { guidance: number } & Record<string, unknown>;
-  'config-failed': string;
-  'prompts-sent': { prompts: SentPrompt[] } & Record<string, unknown>;
   'conductor-knobs-update': Map<string, Prompt>;
   'conductor-anticipation': { msg: string };
   'conductor-stage-changed': { name: string; isAi: boolean; type?: string; index?: number };
   'conductor-instruments-update': InstrumentSet;
   'recording-cleared': NoDetail;
-  'recording-available': NoDetail;
-  'recording-finished-auto': NoDetail;
-  'warmup-started': { durationMs: number; warmupMs: number };
-  'dj-vocal-message': { text: string; type: 'error' | 'info' };
   'song-render-started': { prompt: string };
   'song-render-progress': { seconds: number };
   'song-rendered': { duration: number; lyrics: string; prompt: string };
@@ -154,10 +110,6 @@ export class LiveMusicHelper extends EventTarget {
   /** The events it sends (a type only: see utils/events.ts) */
   declare readonly __events?: LiveMusicHelperEvents;
   private ai: GoogleGenAI;
-  private session: LiveMusicSession | null = null;
-  private sessionPromise: Promise<LiveMusicSession> | null = null;
-  private sessionCounter = 0; 
-  private nextStartTime = 0;
   public bufferTime = 3.0; // Large buffer: red cursor runs ahead, green starts after buffer fills
   public readonly audioContext: AudioContext;
   private rawGain: GainNode;
@@ -194,7 +146,7 @@ export class LiveMusicHelper extends EventTarget {
   public voiceIntensity = 0.7;
   /** Lyria temperature: 0.0 to 3.0, default 1.1. Set from the DJ dialog. */
   private temperature = 1.1;
-  public setTemperature(value: number) { this.temperature = Math.round(Math.max(0, Math.min(3, value)) * 10) / 10; this.scheduleRefresh(); }
+  public setTemperature(value: number) { this.temperature = Math.round(Math.max(0, Math.min(3, value)) * 10) / 10; }
   private static readonly STAGE_GUIDANCE: Record<string, number> = {
       intro: 3.5, outro: 3.5, breakdown: 4.0, build: 4.5, verse: 4.5, main: 4.5, groove: 4.5, percussion: 4.5,
       chorus: 5.0, climax: 5.0, solo: 5.6, duet: 5.6, trio: 5.3
@@ -229,8 +181,7 @@ export class LiveMusicHelper extends EventTarget {
       for (const p of this.prompts.values()) if (isGuidanceKnob(p)) g = p.weight * 3;
       const floor = this.instrumentsLocked ? LOCKED_GUIDANCE_MIN : this.voiceMode && this.isVocalInstrumentActive() ? VOICE_GUIDANCE_FLOOR : GUIDANCE_FLOOR;
       const wanted = Math.max(floor, Math.min(LYRIA_GUIDANCE_MAX, g));
-      // While the DJ performs live the eased knob would send a new guidance every few seconds: half-steps instead
-      return this.leanPerformance ? Math.max(floor, Math.round(wanted * 2) / 2) : Math.round(wanted * 10) / 10;
+      return Math.round(wanted * 10) / 10;
   }
   private voiceIntensityPhrase(): string {
       const v = this.voiceIntensity;
@@ -240,14 +191,11 @@ export class LiveMusicHelper extends EventTarget {
   public get vocalPrompt() { return this.lyricsPrompt; }
   public lyricsLanguage = 'English';
   public lyricsVowelsOnly = false;
-  private mediaRecorder: MediaRecorder | null = null;
-  private recordedChunks: Blob[] = [];
   
   private segments: RecordingSegment[] = [];
   public recordedAudioBlob: Blob | null = null; 
   public automationLog: PlaybackSnapshot[] = [];
   
-  private autoStopTimer: number | null = null;
   public maxDurationMinutes: number = 3; 
   
   public elapsedSeconds = 0;
@@ -268,11 +216,6 @@ export class LiveMusicHelper extends EventTarget {
   private conductorActivationTime = 0;
 
   public isLiraMode = false;
-  /** What a channel does in the music, as named in the prompts (Lyria tab: lead voice, harmony, orchestra, brass, percussion). */
-  private channelRole(k: ChannelKey): string {
-      if (!this.isLiraMode) return ({ lead: 'lead melody', alto: 'countermelody', harmonic: 'chords', bass: 'bassline', rhythm: 'rhythm' } as Record<ChannelKey, string>)[k];
-      return ({ lead: 'lead melody', alto: 'harmony accompaniment', harmonic: 'orchestral backing', bass: 'brass', rhythm: 'percussion' } as Record<ChannelKey, string>)[k];
-  }
 
   /** The solo voices (Soprano, Alto, Tenor, Baritone) chosen in the Voice dialog. Each new cast gets new random singers. */
   private voiceCast: { solos: string[] } = { solos: [] };
@@ -280,7 +223,6 @@ export class LiveMusicHelper extends EventTarget {
   public setVoiceCast(solos: string[]) {
       this.voiceCast = { solos: [...solos] };
       this.voicePersonas.clear();
-      this.scheduleRefresh();
   }
   /** The singers the prompts describe right now (for the prompt panel). */
   public get voiceDescriptions(): string[] { return [...this.voicePersonas.values()]; }
@@ -405,8 +347,8 @@ export class LiveMusicHelper extends EventTarget {
   }
 
   public setFades(fadeIn: number, fadeOut: number) { this.fadeIn = fadeIn; this.fadeOut = fadeOut; }
-  public setMood(mood: string) { this.mood = mood; this.scheduleRefresh(); }
-  public setEvolution(val: number) { this.evolutionValue = val; this.scheduleRefresh(); }
+  public setMood(mood: string) { this.mood = mood; }
+  public setEvolution(val: number) { this.evolutionValue = val; }
   public setGenerationMode(mode: MusicGenerationMode) { 
       let effectiveMode = mode;
       // Removed restriction: Allowing VOCALIZATION mode regardless of current instrument state
@@ -414,17 +356,14 @@ export class LiveMusicHelper extends EventTarget {
       this.dispatchEvent(new CustomEvent('mode-changed-internal', { detail: effectiveMode }));
       // Rebuild the instrument instruction: voices are named in it only while the voice master mode is on
       this.setInstruments(this.instruments);
-      this.scheduleRefresh(); 
   }
   
   public setToolbarLocks(locks: Partial<typeof this.toolbarLocks>) {
       this.toolbarLocks = { ...this.toolbarLocks, ...locks };
-      this.scheduleRefresh();
   }
 
   public setConductorMode(active: boolean) {
       this.conductorMode = active;
-      this.syncAutoArrange();
       if (active) {
           this.conductorActivationTime = Date.now();
           const isLive = this.playbackState === 'recording' || this.playbackState === 'warmup' || this.playbackState === 'preparing' || this.playbackState === 'loading';
@@ -442,7 +381,6 @@ export class LiveMusicHelper extends EventTarget {
       } else {
           this.stopConductor();
       }
-      this.scheduleRefresh();
   }
 
   public setGlobalSettings(settings: GlobalSettings) {
@@ -463,12 +401,10 @@ export class LiveMusicHelper extends EventTarget {
         if (this.conductorMode) this.updateConductor();
     }
     if (settings.meter !== undefined) this.meter = settings.meter;
-    this.scheduleRefresh();
   }
 
   public setInstruments(channels: InstrumentSet) {
       this.instruments = channels;
-      this.scheduleRefresh();
   }
 
   /** Regional genres sing in their own tradition. */
@@ -529,15 +465,6 @@ export class LiveMusicHelper extends EventTarget {
       this.userInteractionCooldowns.set(id, Date.now()); 
   }
 
-  private scheduleRefreshNow = throttle(() => { this.refreshSessionPrompts(); }, 1000);
-  private scheduleRefreshSlow = throttle(() => { this.refreshSessionPrompts(); }, DJ_REFRESH_MS);
-  /** `drift`: a slow change the DJ makes while it performs (eased knobs and weights): sent at most every few seconds */
-  private scheduleRefresh = (drift = false) => { if (drift && this.leanPerformance) this.scheduleRefreshSlow(); else this.scheduleRefreshNow(); };
-  /** The DJ is performing live: Lyria gets the lean prompt set and slow updates */
-  private get leanPerformance() {
-      return this.conductorMode && (this.playbackState === 'recording' || this.playbackState === 'warmup' || this.playbackState === 'preparing');
-  }
-
   /** The voice master mode: only in VOCALIZATION mode are voices, lyrics and vocal directions sent to Lyria. */
   private get voiceMode() { return this.generationMode === 'VOCALIZATION'; }
 
@@ -547,13 +474,11 @@ export class LiveMusicHelper extends EventTarget {
 
     this.currentVocalSignal = signal;
     this.dispatchEvent(new CustomEvent('vocal-signal-received', { detail: this.currentVocalSignal }));
-    this.scheduleRefresh();
     
     if (this.vocalSignalTimer) clearTimeout(this.vocalSignalTimer);
     this.vocalSignalTimer = window.setTimeout(() => {
         this.currentVocalSignal = null;
         this.dispatchEvent(new CustomEvent('vocal-signal-received', { detail: null }));
-        this.scheduleRefresh();
     }, durationMs);
   }
 
@@ -564,262 +489,14 @@ export class LiveMusicHelper extends EventTarget {
       this.seedLocked = locked;
       if (locked && this.currentSeed === null) this.currentSeed = Math.floor(Math.random() * 2147483647);
       this.dispatchEvent(new CustomEvent('seed-changed', { detail: { seed: this.currentSeed, locked: this.seedLocked } }));
-      this.lastConfig = null; this.scheduleRefresh();
-  }
-  private prepareSeed() {
-      if (!this.seedLocked || this.currentSeed === null) this.currentSeed = Math.floor(Math.random() * 2147483647);
-      this.dispatchEvent(new CustomEvent('seed-changed', { detail: { seed: this.currentSeed, locked: this.seedLocked } }));
   }
 
-  private contextResetTimer: number | null = null;
-  private scheduleContextReset() {
-      if (this.contextResetTimer) clearTimeout(this.contextResetTimer);
-      this.contextResetTimer = window.setTimeout(() => {
-          this.contextResetTimer = null;
-          if (this.session && (this.playbackState === 'recording' || this.playbackState === 'warmup' || this.playbackState === 'preparing' || this.playbackState === 'playing')) {
-              try { this.session.resetContext(); } catch (e) { console.error("resetContext failed:", e); }
-          }
-      }, 800);
-  }
-
-  // Prompt weights are cross-faded: new prompts fade in, replaced prompts fade out, so a section change
-  // is a smooth transition instead of a jump (Lyria's docs recommend sending intermediate weights).
-  private smoothedPrompts = new Map<string, number>();
-  /** Remembers prompts the safety filter rejected (also across sessions) and improves them on the fly. */
-  private guard = new PromptGuard(
-      (text) => this.aiRewritePrompt(text),
-      (event) => { this.dispatchEvent(new CustomEvent('prompt-improved', { detail: event })); this.lastPrompts = null; this.scheduleRefresh(); }
-  );
-  /** Asks a Gemini text model for a version of a rejected prompt that the safety filter should accept. */
-  private async aiRewritePrompt(text: string): Promise<string | null> {
-      if (!this.ai) return null;
-      try {
-          const request = this.ai.models.generateContent({
-              model: 'gemini-3.1-flash-lite',
-              contents: `Rewrite this text prompt for a music generation model so that its safety filter accepts it. Remove every artist, band, producer, song and brand name and anything that could be seen as copyrighted, sensitive or violent. Keep the musical meaning and use short descriptive tags (instruments, genre, era, mood, tempo). Maximum 25 words. Return only the rewritten prompt, nothing else.
-
-Prompt: ${text}`
-          });
-          const result = await Promise.race([request, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 8000))]);
-          const better = String(result.text || '').trim().replace(/^["']|["']$/g, '');
-          return better && better.length < 300 ? better : null;
-      } catch (e) {
-          console.warn('Prompt rewrite failed:', e);
-          return null;
-      }
-  }
-  private crossfadeTimer: number | null = null;
-  private crossfade(target: { text: string; weight: number }[]): { text: string; weight: number }[] {
-      const goals = new Map<string, number>();
-      target.forEach(p => goals.set(p.text, (goals.get(p.text) ?? 0) + p.weight));
-      // First payload of a session: no fade
-      if (this.smoothedPrompts.size === 0) { goals.forEach((w, t) => this.smoothedPrompts.set(t, w)); return target; }
-      // The DJ performing live: the same prompts as before only moved a little (it eases them itself), so no extra steps are sent
-      const lean = this.leanPerformance;
-      if (lean && goals.size === this.smoothedPrompts.size && [...goals.keys()].every(t => this.smoothedPrompts.has(t))) {
-          if (this.crossfadeTimer) { clearTimeout(this.crossfadeTimer); this.crossfadeTimer = null; }
-          goals.forEach((w, t) => this.smoothedPrompts.set(t, w));
-          return target;
-      }
-      const out: { text: string; weight: number }[] = [];
-      let moving = false;
-      new Set([...goals.keys(), ...this.smoothedPrompts.keys()]).forEach(text => {
-          const goal = goals.get(text) ?? 0;
-          const cur = this.smoothedPrompts.get(text) ?? 0;
-          let next = cur + (goal - cur) * (lean ? 0.6 : 0.4); // fewer, bigger steps while the DJ performs
-          if (Math.abs(goal - next) < 0.06) next = goal;
-          if (next !== goal) moving = true;
-          if (next < 0.05 && goal === 0) { this.smoothedPrompts.delete(text); return; }
-          this.smoothedPrompts.set(text, next);
-          out.push({ text, weight: Math.round(next * 100) / 100 });
-      });
-      if (this.crossfadeTimer) clearTimeout(this.crossfadeTimer);
-      this.crossfadeTimer = moving ? window.setTimeout(() => { this.crossfadeTimer = null; this.refreshSessionPrompts(); }, lean ? 700 : 350) : null;
-      return out;
-  }
-
-  private lastConfig: LiveMusicGenerationConfig | null = null;
-  private lastPrompts: WeightedPrompt[] | null = null;
-
-  // --- Self-arranging live performance (DJ off) ---
-  /** Turn off to keep the live prompts fixed while the DJ is off. */
-  public autoArrange = true;
-  private autoArrangeTimer: number | null = null;
-  private autoArrangeKey = '';
   private barSeconds(): number {
       const [num, den] = this.meter.split('/').map(n => parseInt(n, 10));
       const quarters = (num > 0 && den > 0 ? num : 4) * (4 / (num > 0 && den > 0 ? den : 4));
       return quarters * 60 / Math.max(40, this.bpm);
   }
-  /** Where the live performance is in its story right now, or null when the DJ conducts or the song is not being generated. */
-  private autoArrangement(): { section: ArcSection; phraseCue: string; key: string } | null {
-      // Ambient is one slow continuous evolution: no verse/chorus-style arc
-      if (!this.autoArrange || this.conductorMode || this.playbackState !== 'recording' || this.genre === 'Ambient') return null;
-      const total = Math.max(30, this.maxDurationMinutes * 60);
-      const p = Math.max(0, Math.min(1, this.elapsedSeconds / total));
-      const arc = isTraditionalGenre(this.genre) ? FOLK_ARC : MODERN_ARC;
-      const idx = arc.findIndex(sec => p < sec.until);
-      const section = arc[idx < 0 ? arc.length - 1 : idx];
-      const phraseSec = Math.max(8, Math.min(30, this.barSeconds() * AUTO_PHRASE_BARS));
-      const phrase = Math.floor(this.elapsedSeconds / phraseSec);
-      return { section, phraseCue: PHRASE_CUES[phrase % PHRASE_CUES.length], key: `${section.name}/${phrase % PHRASE_CUES.length}` };
-  }
-  /** Runs while recording: when the section or the phrase changes, the prompts are refreshed (and cross-faded). */
-  private syncAutoArrange() {
-      const run = this.playbackState === 'recording' && this.autoArrange && !this.conductorMode;
-      if (!run) {
-          if (this.autoArrangeTimer) { clearInterval(this.autoArrangeTimer); this.autoArrangeTimer = null; }
-          this.autoArrangeKey = '';
-          return;
-      }
-      if (this.autoArrangeTimer) return;
-      this.autoArrangeTimer = window.setInterval(() => {
-          const a = this.autoArrangement();
-          if (!a) { this.syncAutoArrange(); return; }
-          if (a.key !== this.autoArrangeKey) { this.autoArrangeKey = a.key; this.scheduleRefresh(); }
-      }, 1000);
-  }
 
-  private async refreshSessionPrompts() {
-    if (!this.session) return;
-    
-    // 1. Set Native API Config
-    const config: LiveMusicGenerationConfig = {
-        musicGenerationMode: SDK_MODE[this.generationMode],
-        bpm: Math.max(60, Math.min(200, Math.round(this.bpm))), // API range 60-200
-        guidance: this.effectiveGuidance(),
-        temperature: this.temperature,
-    };
-    // The Density and Brightness knobs drive the real Lyria parameters (0..1, live, no context reset)
-    const knobValue = (name: string): number | undefined => {
-        const steps = this.leanPerformance ? 20 : 100; // the DJ's slow drift moves these in 0.05 steps
-        for (const p of this.prompts.values()) if (p.text.trim().toLowerCase() === name && p.weight > 0.01) return Math.round(Math.min(1, p.weight / 2) * steps) / steps;
-        return undefined;
-    };
-    const arrangement = this.autoArrangement();
-    const density = knobValue('density');
-    if (density !== undefined) config.density = density;
-    else if (arrangement) config.density = Math.round(Math.max(0.15, Math.min(0.9, 0.5 + arrangement.section.density)) * 100) / 100;
-    const brightness = knobValue('brightness'); if (brightness !== undefined) config.brightness = brightness;
-    // Variation widens the token sampling pool (topK 1..1000): more varied playing without touching the prompts
-    const variation = knobValue('variation');
-    if (variation !== undefined) {
-        const topK = Math.round(LYRIA_TOPK_DEFAULT + variation * (LYRIA_TOPK_KNOB_MAX - LYRIA_TOPK_DEFAULT));
-        config.topK = this.leanPerformance ? Math.round(topK / 10) * 10 : topK;
-    }
-    // A repeatable take: the same seed with the same prompts gives a similar performance
-    if (this.currentSeed !== null) config.seed = this.currentSeed;
-    // Lyria renders one stereo mix (no separate stems), but it can drop the bass and the drums on request:
-    // a bass or drum channel that is switched off is really muted, not just left out of the prompt.
-    const isOn = (k: ChannelKey) => { const c = this.instruments[k]; return c.active && c.visible !== false && c.weight > 0.05; };
-    config.muteBass = !isOn('bass') && /bass|tuba/i.test(this.instruments.bass.instrument);
-    const playingNow = (['lead', 'alto', 'harmonic', 'bass', 'rhythm'] as const).filter(isOn);
-    // Rhythm-only sections (bass and/or drums, nothing else) use Lyria's dedicated mode
-    config.onlyBassAndDrums = playingNow.length > 0 && playingNow.every(k => k === 'bass' || k === 'rhythm')
-        && playingNow.every(k => k === 'bass' ? /bass|tuba/i.test(this.instruments.bass.instrument) : /drum|percussion|kit|tabla|djembe|conga|bongo|timbale|taiko|shaker|tambourine|snare|cajon/i.test(this.instruments.rhythm.instrument));
-    config.muteDrums = !isOn('rhythm') && /drum|percussion|kit|tabla|djembe|conga|bongo|timbale|taiko|shaker|tambourine|snare|cajon/i.test(this.instruments.rhythm.instrument);
-    
-    // Lyria's scales are the 12 major/minor pairs. Ragas and maqam-based music is not diatonic, so forcing one of these
-    // fights the melody (it sounds "wrong"); the model is left to find its own mode unless the user locked a key.
-    const scale = scaleForKey(this.key);
-    if (scale && (this.toolbarLocks.key || !NON_DIATONIC_GENRES.includes(this.genre))) config.scale = scale;
-
-    if (JSON.stringify(config) !== JSON.stringify(this.lastConfig)) {
-        const prev = this.lastConfig;
-        try {
-            await this.session.setMusicGenerationConfig({ musicGenerationConfig: config });
-            this.lastConfig = config;
-            // Tell the UI what Lyria really has now (not just what we intended)
-            this.dispatchEvent(new CustomEvent('config-applied', { detail: config }));
-            // Lyria only picks up a new BPM or scale after a context reset; the generation mode is not documented
-            // as switchable mid-stream, so it gets the same treatment.
-            if (prev && (prev.bpm !== config.bpm || prev.scale !== config.scale || prev.musicGenerationMode !== config.musicGenerationMode)) {
-                this.scheduleContextReset();
-            }
-        } catch (e) {
-            console.error("setMusicGenerationConfig failed:", e);
-            this.dispatchEvent(new CustomEvent('config-failed', { detail: e instanceof Error ? e.message : String(e) }));
-        }
-    }
-
-    // 2. Prompts. Lyria reads short tags, not sentences, and only the proportions of the weights count. Strength order:
-    //    genre + style > instrument list > singer (voice mode) > each channel > mood, melody, tempo > knobs.
-    //    Only what plays is named: no "no drums, no synths" negatives (naming an instrument invites it) and no genre
-    //    colour text that lists other instruments. Lyrics are never quoted (Lyria RealTime cannot sing given words).
-    const playingKeys = this.playingChannelKeys();
-    const voiceKeys = playingKeys.filter(k => isVocalInstrument(this.instruments[k].instrument));
-    const voiceLed = voiceKeys.length > 0;
-
-    const styleTag = !this.style || this.style.toLowerCase().includes(this.genre.toLowerCase()) ? (this.style || this.genre) : `${this.style}, ${this.genre}`;
-    const finalPayload: { text: string; weight: number }[] = [{ text: styleTag, weight: GENRE_PROMPT_WEIGHT }];
-    // With instruments on the channels the genre tags do not name any (they would compete with the chosen ones)
-    fidelityTags(this.genre, this.style, playingKeys.length > 0).forEach((tag, i) => finalPayload.push({ text: tag, weight: FIDELITY_TAG_WEIGHTS[i] ?? 1.0 }));
-    finalPayload.push({ text: `${this.key}, ${this.bpm} BPM, ${this.meter} time`, weight: 0.8 });
-    if (this.mood && this.mood !== 'None') finalPayload.push({ text: moodPhrase(this.mood), weight: 1.2 });
-
-    // The exact ensemble on the channels (solo, duet, trio, quartet or band), always, so no other instruments join in
-    const currentStage = this.conductorMode ? this.currentPlan?.[this.currentPlanIdx] : undefined;
-    const ensemble = this.describeEnsemble(playingKeys, currentStage?.featured ?? null, voiceLed);
-    if (ensemble) finalPayload.push({ text: ensemble, weight: ENSEMBLE_PROMPT_WEIGHT });
-    else if (this.genreReference) finalPayload.push({ text: this.genreReference, weight: 1.0 }); // nothing on the channels: the dice's genre colour
-
-    if (voiceLed) {
-        // Voice mode with a voice on stage: the singer leads, the instruments accompany
-        voiceKeys.forEach(k => {
-            const ch = this.instruments[k];
-            finalPayload.push({ text: `${this.voicePrompt(ch.instrument)}, ${this.voiceIntensityPhrase()}`, weight: ch.weight * VOICE_PROMPT_WEIGHT });
-        });
-        finalPayload.push({ text: 'clear sung lead melody, catchy vocal hook', weight: 1.5 });
-        if (this.lyricsPrompt) finalPayload.push({ text: this.lyricsPrompt, weight: 1.4 });
-        const regional = this.regionalVocalStyle();
-        if (regional) finalPayload.push({ text: regional, weight: 1.0 });
-        if (this.currentVocalSignal) finalPayload.push({ text: `Vocal direction: ${this.currentVocalSignal}`, weight: 1.0 });
-    } else {
-        if (playingKeys.some(k => MELODIC_CHANNELS.includes(k))) finalPayload.push({ text: 'clear memorable melody', weight: 1.0 });
-        finalPayload.push({ text: 'instrumental', weight: 0.8 });
-    }
-
-    // One prompt per instrument channel with its role in the music
-    playingKeys.filter(k => !voiceKeys.includes(k)).forEach((k) => {
-        const ch = this.instruments[k];
-        const melodic = MELODIC_CHANNELS.includes(k);
-        const isFeatured = !voiceLed && currentStage?.featured === k && melodic && playingKeys.length > 1;
-        const role = isFeatured ? 'lead melody, featured' : voiceLed && melodic ? 'accompaniment' : this.channelRole(k);
-        finalPayload.push({ text: `${ch.instrument} ${role}`, weight: ch.weight * CHANNEL_PROMPT_WEIGHT[k] * (voiceLed ? ACCOMPANIMENT_SCALE : 1) });
-    });
-
-    if (arrangement) {
-        finalPayload.push({ text: arrangement.section.cue, weight: 1.0 });
-        finalPayload.push({ text: arrangement.phraseCue, weight: 0.5 });
-    }
-    const lean = this.leanPerformance;
-    // The DJ steers the evolution itself with the knobs, and a generic quality line says nothing about the music:
-    // during its live performance Lyria is not sent them
-    if (!lean) {
-        if (this.evolutionValue > 0) finalPayload.push({ text: 'progressive, evolving arrangement', weight: 0.6 });
-        else if (this.evolutionValue < 0) finalPayload.push({ text: 'steady, minimal arrangement', weight: 0.6 });
-        finalPayload.push({ text: 'high fidelity studio recording, clean balanced mix', weight: 0.6 });
-    }
-
-    // Knobs colour the playing but never outweigh genre or instruments
-    // (Density, Brightness, Variation and Guidance are sent as real config values, not as text)
-    const knobPrompts = Array.from(this.prompts.values())
-        .filter(p => !['density', 'brightness', 'guidance', 'variation'].includes(p.text.trim().toLowerCase()))
-        .map(p => ({ text: this.knobPhrase(p.text), weight: p.weight * KNOB_PROMPT_SCALE }))
-        .filter(p => p.weight > (lean ? 0.2 : 0.05))
-        .sort((a, b) => b.weight - a.weight);
-    // Live DJ performance: only the strongest knobs are named
-    (lean ? knobPrompts.slice(0, LEAN_MAX_KNOB_PROMPTS) : knobPrompts).forEach(p => finalPayload.push(p));
-
-    // Live DJ performance: weights in coarse steps, so the slow drift of the knobs does not make Lyria restart on every change
-    const steady = lean
-        ? finalPayload.map(p => ({ text: p.text, weight: Math.round(Math.round(p.weight / LEAN_WEIGHT_STEP) * LEAN_WEIGHT_STEP * 10) / 10 })).filter(p => p.weight > 0)
-        : finalPayload;
-    const fadedPayload = this.crossfade(this.guard.apply(steady));
-    if (JSON.stringify(fadedPayload) !== JSON.stringify(this.lastPrompts)) {
-        try { await this.session.setWeightedPrompts({ weightedPrompts: fadedPayload }); this.lastPrompts = fadedPayload; this.dispatchEvent(new CustomEvent('prompts-sent', { detail: { prompts: fadedPayload, guidance: config.guidance } })); } catch (e) { console.error("setWeightedPrompts failed:", e); }
-    }
-  }
   /** Channels that play right now (voices only in the voice master mode, minus muted solo voices or choir). */
   private playingChannelKeys(): ChannelKey[] {
       return (['lead', 'alto', 'harmonic', 'bass', 'rhythm'] as const).filter((k) => {
@@ -840,28 +517,7 @@ Prompt: ${text}`
       return phrase.replace('{genre}', this.genre).replace('{style}', this.style);
   }
 
-  /** Short name of a voice inside the instrument list (the singer itself is described in its own prompt). */
-  private static voiceTag(instrument: string): string {
-      const n = instrument.toLowerCase();
-      if (n.includes('rapper') || n.includes('mc ')) return 'rap vocals';
-      if (n.includes('quartet')) return 'vocal quartet';
-      if (n.includes('duet')) return 'vocal duet';
-      if (/choir|chant|cappella|ensemble|coral/.test(n)) return instrument.toLowerCase().includes('choir') ? instrument : `${instrument} choir`;
-      return 'lead vocals';
-  }
-
-  /** The exact line-up as one tag: "trio of Piano, Upright Bass and Drum Kit only". Positive wording only. */
-  private describeEnsemble(playingKeys: ChannelKey[], featured: ChannelKey | null, voiceLed: boolean): string | null {
-      const names = playingKeys.map(k => this.instruments[k].instrument).filter(Boolean).map(n => isVocalInstrument(n) ? LiveMusicHelper.voiceTag(n) : n);
-      if (names.length === 0) return null;
-      const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0];
-      const lead = !voiceLed && featured && playingKeys.includes(featured) && MELODIC_CHANNELS.includes(featured) ? this.instruments[featured].instrument : null;
-      const leadHint = lead && names.length > 1 ? `, ${lead} carries the melody` : '';
-      const size = ['', 'solo', 'duet of', 'trio of', 'quartet of'][names.length] ?? 'ensemble of';
-      return names.length === 1 ? `solo ${list}, unaccompanied` : `${size} ${list} only${leadHint}`;
-  }
-
-  public toggleSolo(active: boolean) { this.soloMuted = !active; this.scheduleRefresh(); }
+  public toggleSolo(active: boolean) { this.soloMuted = !active; }
 
   public isVocalInstrumentActive(): boolean {
       return Object.values(this.instruments).some(ch => {
@@ -898,7 +554,6 @@ Prompt: ${text}`
           p.volume = w / 2;
       });
       this.dispatchEvent(new CustomEvent('conductor-knobs-update', { detail: this.prompts }));
-      this.scheduleRefresh();
   }
 
   private getNarrativeStructure(genre: string): { name: string, type: string, durationPct: number }[] {
@@ -1549,7 +1204,6 @@ Prompt: ${text}`
 
           this.dispatchEvent(new CustomEvent('conductor-stage-changed', { detail: { name: currentStage.stageName, isAi: false, type: currentStage.type, index: this.currentPlanIdx } }));
           this.interpolateParameters();
-          this.scheduleRefresh();
       }
       this.interpolateParameters();
   }
@@ -1583,7 +1237,6 @@ Prompt: ${text}`
       if (instrumentsModified) {
           this.instruments = currentSetup;
           this.dispatchEvent(new CustomEvent('conductor-instruments-update', { detail: this.instruments }));
-          this.scheduleRefresh();
       }
   }
 
@@ -1602,7 +1255,6 @@ Prompt: ${text}`
               guidanceKnob.weight = Math.max(0, Math.min(2, guidanceKnob.weight + Math.sign(diff) * Math.min(Math.abs(diff), 0.04)));
               guidanceKnob.volume = guidanceKnob.weight / 2;
               this.dispatchEvent(new CustomEvent('conductor-knobs-update', { detail: this.prompts }));
-              this.scheduleRefresh(true);
           }
       }
 
@@ -1660,7 +1312,7 @@ Prompt: ${text}`
               p.weight = Math.max(0, Math.min(2.0, p.weight + move));
               p.volume = p.weight / 2;
           });
-          if (hands.length > 0) { this.dispatchEvent(new CustomEvent('conductor-knobs-update', { detail: this.prompts })); this.scheduleRefresh(true); }
+          if (hands.length > 0) { this.dispatchEvent(new CustomEvent('conductor-knobs-update', { detail: this.prompts })); }
       }
 
       if (currentStage.channelWeights || currentStage.activeChannels) {
@@ -1701,7 +1353,6 @@ Prompt: ${text}`
           });
           if (channelChanged) { 
               this.dispatchEvent(new CustomEvent('conductor-instruments-update', { detail: this.instruments })); 
-              this.scheduleRefresh(true); 
           }
       }
   }
@@ -1816,156 +1467,22 @@ Prompt: ${text}`
 
   private stopTimeTracking() { if (this.timeTrackingFrame) cancelAnimationFrame(this.timeTrackingFrame); this.timeTrackingFrame = null; }
 
-  public async record() {
-    await this.stop(true); 
-    this.prepareSeed();
-    this.segments = []; this.recordedAudioBlob = null; this.elapsedSeconds = 0;
-    this.automationLog = [];
-    this.songTake = false;
-    this.dispatchEvent(new CustomEvent('recording-cleared'));
-    this.audioContext.resume();
-    this.currentStatusMessage = '';
-
-    // Always use fallback/procedural routine for standalone conductor
-    this.generatePerformancePlan();
-
-    // The DJ's first section is in place before the first prompts go out, so Lyria starts with the right
-    // instruments and is not steered to them after the music began
-    if (this.conductorMode) { this.currentPlanIdx = 0; this.synchronizeInstrumentsWithStage(); }
-
-    this.setPlaybackState('loading');
-    
-    await this.connect();
-
-    if (this.conductorMode) {
-      const d = this.maxDurationMinutes;
-      const warmupTimeMs = Math.round(10000 + (d - 1) * (20000 / 54));
-      const PREP_TRANSITION_MS = 5000;
-      const totalPrepMs = warmupTimeMs + PREP_TRANSITION_MS;
-      
-      this.dispatchEvent(new CustomEvent('warmup-started', { detail: { durationMs: totalPrepMs, warmupMs: warmupTimeMs } }));
-      this.setPlaybackState('warmup');
-      
-      // During warmup, ensure the first stage setup is applied immediately
-      this.currentPlanIdx = 0;
-      this.synchronizeInstrumentsWithStage();
-      
-      this.startConductor();
-      this.startTimeTracking();
-
-      await new Promise(resolve => setTimeout(resolve, warmupTimeMs));
-
-      this.setPlaybackState('preparing');
-      await new Promise(resolve => setTimeout(resolve, PREP_TRANSITION_MS));
-
-      this.stopTimeTracking();
-      this.elapsedSeconds = 0; 
-      this.startMediaRecorder(); 
-      this.updateRecordingSchedule(); 
-      this.setPlaybackState('recording');
-      this.startTimeTracking();
-    } else {
-      this.startMediaRecorder(); 
-      this.updateRecordingSchedule(); 
-      this.setPlaybackState('recording');
-      this.startTimeTracking();
-    }
-  }
-
-  private async connect(): Promise<LiveMusicSession> {
-    // Ensure any stale session is closed before reconnecting
-    if (this.session) {
-        try { this.session.close(); } catch(e) {}
-        this.session = null;
-    }
-    
-    this.sessionCounter++; const currentSessionId = this.sessionCounter;
-    // A new session knows nothing yet: make sure config and prompts are sent again
-    this.lastConfig = null; this.lastPrompts = null; this.smoothedPrompts.clear();
-
-    // Create a timeout promise to prevent hanging indefinitely
-    const timeout = new Promise((_, reject) => 
-        setTimeout(() => reject(new Error("Connection to Lyria API timed out")), 10000)
-    );
-
-    const connectPromise = this.ai.live.music.connect({ 
-      model: REALTIME_MODEL,
-      callbacks: { 
-        onmessage: async (e) => { 
-          if (e.filteredPrompt?.text) this.guard.reportRejected(e.filteredPrompt.text);
-          if (e.filteredPrompt) this.dispatchEvent(new CustomEvent('prompt-filtered', { detail: { ...e.filteredPrompt, payload: this.lastPrompts, config: this.lastConfig } }));
-          if (currentSessionId === this.sessionCounter && e.serverContent?.audioChunks) await this.processAudioChunks(e.serverContent.audioChunks); 
-        }, 
-        onerror: (err: ErrorEvent) => { 
-          this.stop(); 
-          const errStr = err?.message || err?.toString() || 'API connection error';
-          this.dispatchEvent(new CustomEvent('dj-vocal-message', { detail: { text: `API Error: ${errStr}.`, type: 'error' } })); 
-        }, 
-        onclose: () => this.stop(), 
-      } 
-    });
-
-    try {
-        this.sessionPromise = Promise.race([connectPromise, timeout]) as Promise<LiveMusicSession>;
-        this.session = await this.sessionPromise;
-    } catch (err) {
-        this.session = null;
-        this.sessionPromise = null;
-        this.setPlaybackState('stopped');
-        this.dispatchEvent(new CustomEvent('dj-vocal-message', { detail: { text: `Failed to connect to music engine: ${err instanceof Error ? err.message : 'Unknown error'}`, type: 'error' } }));
-        throw err;
-    }
-
-    // Set prompts and config before starting the stream
-    await this.refreshSessionPrompts();
-    // Every recording starts from a clean context: nothing of the last take (or of the warm-up) is continued
-    try { this.session.resetContext(); } catch (e) { console.error("resetContext failed:", e); }
-    // Start the music stream - required by Lyria API
-    this.session.play();
-    return this.session;
+  /** All generation modes (DIVERSITY, QUALITY, VOCALIZATION) render through Lyria 3.5. */
+  public async record(): Promise<boolean> {
+    return this.renderSong();
   }
 
   private setPlaybackState(state: PlaybackState) { 
     this.playbackState = state; 
     this.dispatchEvent(new CustomEvent('playback-state-changed', { detail: state })); 
-    this.syncAutoArrange();
     const totalSec = this.maxDurationMinutes * 60;
     const isAtEnd = this.elapsedSeconds >= (totalSec - 0.5);
     if ((state === 'stopped' || state === 'paused') && !isAtEnd) {
         this.masterGain.gain.setTargetAtTime(this.userVolume, this.audioContext.currentTime, 0.05);
     }
   }
-  
-  private async processAudioChunks(audioChunks: AudioChunk[]) {
-    if (!this.session || this.playbackState === 'paused') return;
-    const audioBuffer = await decodeAudioData(decode(audioChunks[0].data!), this.audioContext, 48000, 2);
-    const source = this.audioContext.createBufferSource(); 
-    source.buffer = audioBuffer; 
 
-    const chunkGain = this.audioContext.createGain();
-    // Increased safety buffer for startup timing to prevent clicking/stuttering
-    const startTime = this.nextStartTime > this.audioContext.currentTime ? this.nextStartTime : this.audioContext.currentTime + 0.1;
-    chunkGain.gain.setValueAtTime(0.01, startTime);
-    chunkGain.gain.exponentialRampToValueAtTime(1.0, startTime + 0.05);
-
-    source.connect(chunkGain);
-    chunkGain.connect(this.rawGain);
-
-    if (this.nextStartTime === 0 || this.nextStartTime < this.audioContext.currentTime) {
-      this.nextStartTime = this.audioContext.currentTime + this.bufferTime;
-    }
-    
-    source.start(this.nextStartTime); 
-    this.activeSources.add(source);
-    source.onended = () => {
-      this.activeSources.delete(source);
-    };
-
-    // Schedule next segment
-    this.nextStartTime += audioBuffer.duration;
-  }
-
-  public readonly setWeightedPrompts = (prompts: Map<string, Prompt>) => { this.prompts = prompts; this.scheduleRefresh(); };
+  public readonly setWeightedPrompts = (prompts: Map<string, Prompt>) => { this.prompts = prompts; };
   
   private pauseInternal() {
     this.stopConductor(); this.stopTimeTracking();
@@ -1985,32 +1502,6 @@ Prompt: ${text}`
     if (this.lastStateBeforePause === 'playing') await this.playRecording(this.elapsedSeconds);
     else if (this.lastStateBeforePause === 'recording') { this.setPlaybackState('recording'); this.startConductor(); this.startTimeTracking(); }
     else this.setPlaybackState('stopped');
-  }
-
-  private startMediaRecorder() {
-    this.recordedChunks = []; this.mediaRecorder = new MediaRecorder(this.recordingDestination.stream);
-    this.mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) this.recordedChunks.push(e.data); };
-    this.mediaRecorder.onstop = async () => { 
-        if (this.recordedChunks.length > 0) { 
-            // The browser's own format (WebM in Chrome and Firefox, MP4 in Safari), so the file gets the right extension
-            const blob = new Blob(this.recordedChunks, { type: this.mediaRecorder?.mimeType || 'audio/webm' }); 
-            const arrayBuffer = await blob.arrayBuffer();
-            const audioBuffer = await this.audioContext.decodeAudioData(arrayBuffer);
-            this.segments = [{ startTime: 0, duration: audioBuffer.duration, buffer: audioBuffer }];
-            this.recordedAudioBlob = blob; this.dispatchEvent(new CustomEvent('recording-available')); 
-        } 
-    };
-    this.mediaRecorder.start();
-  }
-
-  private updateRecordingSchedule() {
-    if (this.autoStopTimer) clearTimeout(this.autoStopTimer);
-    const remainingTimeMs = Math.max(0, (this.maxDurationMinutes * 60) - this.elapsedSeconds) * 1000;
-    this.autoStopTimer = window.setTimeout(() => { 
-        this.stop(); 
-        this.dispatchEvent(new CustomEvent('recording-finished-auto')); 
-        if (this.isLooping) { this.elapsedSeconds = 0; this.playRecording(0); }
-    }, remainingTimeMs + 5000);
   }
 
   /** Verses and lines per verse that fit the song: ~1 verse per minute at 120 BPM, more when faster, fewer when slower. */
@@ -2101,21 +1592,17 @@ Prompt: ${text}`
     this.isLooping = false; this.dispatchEvent(new CustomEvent('loop-changed-internal', { detail: false }));
     if (this.loopWaitTimer) { clearTimeout(this.loopWaitTimer); this.loopWaitTimer = null; }
     if (this.rewindFrame) cancelAnimationFrame(this.rewindFrame); this.isRewinding = false;
-    if (this.autoStopTimer) clearTimeout(this.autoStopTimer); if (this.session) { try { this.session.close(); } catch(e) {} }
-    if (this.mediaRecorder?.state !== 'inactive') this.mediaRecorder?.stop();
     this.activeSources.forEach(s => { try { s.stop(); } catch(e) {} });
     this.activeSources.clear();
     const totalSec = this.maxDurationMinutes * 60;
     const isAtEnd = this.elapsedSeconds >= (totalSec - 0.5);
     if (resetToZero) this.elapsedSeconds = 0;
-    this.nextStartTime = 0; 
     if (!isAtEnd) {
         this.masterGain.gain.setTargetAtTime(this.userVolume, this.audioContext.currentTime, 0.05);
     } else {
         this.masterGain.gain.setTargetAtTime(0, this.audioContext.currentTime, 0.05);
     }
     this.setPlaybackState('stopped'); 
-    this.session = null; this.sessionPromise = null;
     this.lastAppliedStatusMessage = '';
   }
 
@@ -2173,18 +1660,13 @@ Prompt: ${text}`
     this.startTimeTracking();
   }
 
-  // === Lyria 3.5 song rendering (voices with real words) ===
-  // Lyria RealTime only makes instrumental music. When the voice mode has a voice or choir on stage, a take is
-  // rendered as a whole song by Lyria 3.5 instead: one request, one finished MP3 with the singers and the lyrics.
-  // It cannot be steered while it plays (no DJ, knobs or channel changes), it lands on the timeline like a recording.
+  // === Lyria 3.5 song rendering (all modes: DIVERSITY, QUALITY, VOCALIZATION) ===
+  // Every take is rendered as a finished stereo MP3 by Lyria 3.5 (lyria-3.5): instrumental in DIVERSITY/QUALITY,
+  // or with singers and timed lyrics in VOCALIZATION. When the DJ is on, it arranges the sections up front.
 
-  /** A voice or choir is on stage in the voice mode: takes are rendered by Lyria 3.5 (unless the API key may not use it). */
+  /** All modes now render through Lyria 3.5. */
   public get usesSongModel(): boolean {
-      if (this.songModelBlocked) return false;
-      // Quality mode: a finished song by Lyria 3.5 whenever the song quota allows it, with or without voices.
-      // With the DJ on, the DJ arranges it (djSongPlan): the song cannot be steered while it plays.
-      if (this.generationMode === 'QUALITY' && this.songQuotaOk) return true;
-      return this.songHasVoices;
+      return true;
   }
   /** The rendered song will have singers (voice mode on, a voice or choir on stage); otherwise it is instrumental. */
   public get songHasVoices(): boolean {
@@ -2382,6 +1864,13 @@ Prompt: ${text}`
           // The sound notes name typical instruments: with a fixed lineup they only describe the feel
           brief ? `Sound: ${brief.sound}${instruments.length ? ' (describes the feel only, use just the instruments listed)' : ''}.` : this.genreReference ? `Sound: ${this.genreReference}.` : '',
           knobs.length ? `Playing style: ${knobs.join(', ')}.` : '',
+          this.generationMode === 'DIVERSITY'
+              ? 'Approach: adventurous, varied phrasing, inventive harmonic turns and creative rhythmic interplay.'
+              : this.generationMode === 'QUALITY'
+                  ? 'Approach: cohesive, polished studio production with faithful genre phrasing.'
+                  : '',
+          this.temperature >= 1.5 ? 'Expression: bold, exploratory improvisations and unexpected twists.'
+              : this.temperature <= 0.8 ? 'Expression: steady, predictable phrasing and classic form.' : '',
           djPlan ? '' : this.evolutionValue > 0 ? 'Arrangement: progressive, building and evolving.' : this.evolutionValue < 0 ? 'Arrangement: steady and minimal.' : '',
           instrumental ? 'Clear, memorable melody with a developing arrangement, clean high fidelity mix. No singing, no spoken words.' : 'Clear, memorable sung melody, clean high fidelity mix.'
       ];
@@ -2398,7 +1887,7 @@ Prompt: ${text}`
       return [...lines.filter(Boolean), ...(vocalPlan ? [vocalPlan.join('\n'), ''] : []), words].join('\n');
   }
 
-  /** Asks the server to render the song (Lyria 3.5, then Lyria 3 Pro) and returns the interaction. */
+  /** Asks the server to render the song with Lyria 3.5 and returns the interaction. */
   private static async fetchSong(prompt: string): Promise<SongInteraction> {
       const devSecret = import.meta.env.VITE_DEV_SONG_SECRET;
       const ctrl = new AbortController();
@@ -2429,7 +1918,7 @@ Prompt: ${text}`
   }
 
   /**
-   * Renders the take as one song with Lyria 3.5 (falls back to Lyria 3 Pro) and puts it on the timeline.
+   * Renders the take as one song with Lyria 3.5 and puts it on the timeline.
    * Fires 'song-render-progress' while waiting, 'song-rendered' (with the sung lyrics) or 'song-render-failed'.
    */
   public async renderSong(): Promise<boolean> {
