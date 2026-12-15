@@ -2,7 +2,7 @@ import { AboutDialog } from '../components/AboutDialog';
 import { djProfile } from '../components/DjPresetDialog';
 import { SupportDialog } from '../components/SupportDialog';
 import { ThanksDialog } from '../components/ThanksDialog';
-import { claimSupport, clearSupportPending, getSupportEmail, quotaStatus, refreshCredits, supportIntent, supportPending } from '../utils/UserQuota';
+import { claimSupport, clearSupportPending, creditsLeft, freeSongsPerMonth, getSupportEmail, quotaStatus, refreshCredits, supportIntent, supportPending } from '../utils/UserQuota';
 import { on } from '../utils/events';
 import type { App } from './context';
 
@@ -51,6 +51,7 @@ export function setupSupportDialogs(app: App) {
   const fillAbout = () => {
       const song = quotaStatus('song');
       aboutDialog.songsUsed = song.used; aboutDialog.songsLimit = song.limit;
+      aboutDialog.freeLimit = freeSongsPerMonth(); aboutDialog.extraCredits = creditsLeft();
       aboutDialog.dj = djProfile(app.liveMusicHelper.djPersonalityInfo?.name);
   };
   window.addEventListener('show-about', () => {

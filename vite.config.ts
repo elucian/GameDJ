@@ -1,6 +1,44 @@
 import path from 'path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
+import { GoogleGenAI } from '@google/genai';
 
+/** Local dev middleware for /api/lyrics so lyrics work before deploying api/lyrics.ts to Vercel. */
+function devLyricsPlugin(songKey: string): Plugin {
+  const LYRICS_MODELS: { model: string; config?: object }[] = [
+    { model: 'gemini-3.8-flash', config: { thinkingConfig: { thinkingLevel: 'low' } } },
+    { model: 'gemini-3.1-flash-lite' },
+  ];
+  return {
+    name: 'dev-lyrics-api',
+    configureServer(server) {
+      server.middlewares.use('/api/lyrics', async (req, res, next) => {
+        if (req.method !== 'POST' || !songKey) return next();
+        let raw = '';
+        req.on('data', chunk => { raw += chunk; });
+        req.on('end', async () => {
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          let prompt = '';
+          try { prompt = String(JSON.parse(raw || '{}').prompt || '').trim(); } catch { /* bad json */ }
+          if (!prompt || prompt.length > 8000) { res.statusCode = 400; res.end(JSON.stringify({ error: 'bad prompt' })); return; }
+          const ai = new GoogleGenAI({ apiKey: songKey });
+          let lastError: unknown = null;
+          for (const { model, config } of LYRICS_MODELS) {
+            try {
+              const result = await ai.models.generateContent({ model, contents: prompt, config });
+              const text = (result.text || '').trim();
+              if (text) { res.statusCode = 200; res.end(JSON.stringify({ text })); return; }
+              lastError = new Error(`${model} returned no text`);
+            } catch (e) { lastError = e; }
+          }
+          const message = String((lastError as any)?.message || lastError || 'Lyrics generation failed').slice(0, 400);
+          res.statusCode = /429|quota|rate limit|exhaust/i.test(message) ? 429 : 502;
+          res.end(JSON.stringify({ error: message }));
+        });
+      });
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => {
     // Secrets live in ./private/.env (git-ignored); a root .env / .env.local still works as before
@@ -12,7 +50,7 @@ export default defineConfig(({ mode }) => {
         // Local development calls the deployed api/* functions (quota, Ko-fi, songs) through this proxy
         proxy: { '/api': { target: env.DEV_API_TARGET || 'https://game-dj.com', changeOrigin: true, cookieDomainRewrite: '' } },
       },
-      plugins: [],
+      plugins: [devLyricsPlugin(env.GEMINI_SONG_KEY || '')],
       define: {
         // The free key (a project without billing) is the only key in the browser: it serves Lyria RealTime and the
         // cheap text calls. The paid song key (GEMINI_SONG_KEY) stays on the server.

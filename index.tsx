@@ -6,7 +6,6 @@
  */
 
 import type { Prompt, InstrumentSet, MusicGenerationMode, ChannelState } from './types';
-import { GoogleGenAI } from '@google/genai';
 import { PromptDjMidi } from './components/PromptDjMidi';
 import { ToastMessage } from './components/ToastMessage';
 import { TopToolbar, MUSIC_DATA } from './components/TopToolbar';
@@ -36,8 +35,6 @@ import { setupRating } from './app/rating';
 
 // Vercel Web Analytics: page views only (it does nothing on localhost)
 inject();
-
-const ai = new GoogleGenAI({ apiKey: import.meta.env.VITE_API_KEY });
 
 function main() {
   const initialPrompts = buildInitialPrompts();
@@ -236,7 +233,7 @@ function main() {
       toastMessage.show(message);
       pdjMidi.setMessage(message.toUpperCase(), 'error');
   };
-  const liveMusicHelper = new LiveMusicHelper(ai);
+  const liveMusicHelper = new LiveMusicHelper();
   // Song quota used up: the voice dialog button is forbidden until the month ends
   // local count or a remembered server refusal; a key that may not use Lyria 3.5 blocks the voice mode too
   const syncVoiceBlocked = () => { const ok = quotaStatus('song').ok; leftSidebar.voiceBlocked = !ok || !!liveMusicHelper.songModelBlocked; liveMusicHelper.songQuotaOk = ok; };

@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
 */
 import type { PlaybackState, Prompt, InstrumentSet, MusicGenerationMode, PlaybackSnapshot, ChannelKey } from '../types';
-import { GoogleGenAI } from '@google/genai';
 import { decode } from './audio';
 import type { NoDetail } from './events';
 import { uiSounds } from './UISounds';
@@ -109,7 +108,6 @@ export interface LiveMusicHelperEvents {
 export class LiveMusicHelper extends EventTarget {
   /** The events it sends (a type only: see utils/events.ts) */
   declare readonly __events?: LiveMusicHelperEvents;
-  private ai: GoogleGenAI;
   public bufferTime = 3.0; // Large buffer: red cursor runs ahead, green starts after buffer fills
   public readonly audioContext: AudioContext;
   private rawGain: GainNode;
@@ -269,8 +267,8 @@ export class LiveMusicHelper extends EventTarget {
   private currentStatusMessage: string = '';
   private lastAppliedStatusMessage: string = '';
 
-  constructor(ai: GoogleGenAI) {
-    super(); this.ai = ai; this.prompts = new Map();
+  constructor() {
+    super(); this.prompts = new Map();
     this.audioContext = new AudioContext({ sampleRate: 48000 });
     
     document.addEventListener('visibilitychange', () => {
@@ -1512,37 +1510,32 @@ export class LiveMusicHelper extends EventTarget {
       return { verses, lines };
   }
 
-  /** Text models for lyrics, best first. A quota (429), retired model (404) or overload error moves on to the next. */
-  private static readonly LYRICS_MODELS: { model: string; config?: object }[] = [
-      // Lyrics need no deep reasoning: a low thinking level keeps the 3.8 answer to seconds instead of minutes
-      { model: 'gemini-3.8-flash', config: { thinkingConfig: { thinkingLevel: 'low' } } },
-      { model: 'gemini-3.1-flash-lite' }
-  ];
-
-  /** Runs a text prompt through LYRICS_MODELS in order and returns the first answer, or "Error: ..." if all fail. */
+  /** Runs a text prompt through the server (/api/lyrics, backed by GEMINI_SONG_KEY) and returns the text, or "Error: ..." on failure. */
   private async runLyricsModels(prompt: string): Promise<string> {
-      if (!this.ai) {
-          console.error("AI not initialized");
-          return "Error: AI not initialized.";
-      }
-      let lastError: unknown = null;
-      for (const { model, config } of LiveMusicHelper.LYRICS_MODELS) {
-          try {
-              // A model that never answers must not hang the UI: give up after 15 s and try the next one
-              let timer: ReturnType<typeof setTimeout> | undefined;
-              const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`${model} timed out`)), 15000); });
-              const result = await Promise.race([this.ai.models.generateContent({ model, contents: prompt, config }), timeout])
-                  .finally(() => clearTimeout(timer));
-              const text = (result.text || '').trim();
-              if (text) return text;
-              lastError = new Error(`${model} returned no text`);
-          } catch (e) {
-              console.warn(`Lyrics model ${model} failed, trying the next one:`, e);
-              lastError = e;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 35000);
+      try {
+          const res = await fetch('/api/lyrics', {
+              method: 'POST',
+              credentials: 'same-origin',
+              signal: ctrl.signal,
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ prompt }),
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok) {
+              const err = data?.error || `HTTP ${res.status}`;
+              console.error('Lyrics generation failed:', err);
+              return `Error: ${err}`;
           }
+          const text = String(data?.text || '').trim();
+          return text || 'Error: Lyrics server returned no text';
+      } catch (e) {
+          console.error('Lyrics generation failed:', e);
+          return `Error: ${e instanceof Error ? e.message : String(e)}`;
+      } finally {
+          clearTimeout(timer);
       }
-      console.error("Lyrics generation failed:", lastError);
-      return `Error: ${lastError}`;
   }
 
   /** The brief for new lyrics: genre, style, mood, language, length, tempo and meter. */

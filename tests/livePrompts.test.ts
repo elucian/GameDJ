@@ -58,7 +58,7 @@ const band = (over: Partial<InstrumentSet> = {}): InstrumentSet => ({
 
 async function makeHelper(setup: (h: any) => void) {
   const { LiveMusicHelper } = await import('../utils/LiveMusicHelper');
-  const h: any = new LiveMusicHelper({} as never);
+  const h: any = new LiveMusicHelper();
   h.setGlobalSettings({ genre: 'Jazz', style: 'Cool Jazz', key: 'C Major', bpm: 100, meter: '4/4' });
   h.setInstruments(band());
   setup(h);
