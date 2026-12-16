@@ -141,17 +141,26 @@ describe('Lyria 3.5 all-mode song prompts', () => {
     expect(prompt).not.toMatch(/ukulele|slack key/i);
   });
 
-  it('builds a vocal song prompt with separated lyrics and vocal direction in VOCALIZATION mode', async () => {
+  it('builds a vocal song prompt with structured sections and separated lyrics in VOCALIZATION mode', async () => {
     const h = await makeHelper(helper => {
       helper.setGenerationMode('VOCALIZATION');
+      helper.setMood('Dreamy');
       helper.setInstruments(band({ lead: ch('Solo Female') }));
       helper.setLyrics('[Verse 1]\nMidnight lights along the bay', 'English', false);
     });
     const prompt = h.buildSongPrompt();
+    expect(prompt).toContain('### MUSIC DESCRIPTION');
+    expect(prompt).toContain('### MUSIC PARAMETERS');
+    expect(prompt).toContain('### MOOD & EXPRESSION');
+    expect(prompt).toContain('### STRUCTURE & ARRANGEMENT');
+    expect(prompt).toContain('### LYRICS');
     expect(prompt).toContain('song with vocals');
     expect(prompt).toContain('Vocals:');
     expect(prompt).toMatch(/Direction \(Vocals\)/);
-    expect(prompt).toContain('---\nLyrics:\n[Verse 1]\nMidnight lights along the bay');
+    expect(prompt.indexOf('### MUSIC DESCRIPTION')).toBeLessThan(prompt.indexOf('### MUSIC PARAMETERS'));
+    expect(prompt.indexOf('### MUSIC PARAMETERS')).toBeLessThan(prompt.indexOf('### MOOD & EXPRESSION'));
+    expect(prompt.indexOf('### MOOD & EXPRESSION')).toBeLessThan(prompt.indexOf('### LYRICS'));
+    expect(prompt).toContain('### LYRICS\nLanguage: English\nDelivery: Sing these lyrics verbatim with clear pronunciation.\n\n[Verse 1]\nMidnight lights along the bay');
   });
 
   it('routes record() directly to renderSong() instead of the retired live model', async () => {

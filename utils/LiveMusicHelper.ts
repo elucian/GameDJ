@@ -1930,7 +1930,14 @@ export class LiveMusicHelper extends EventTarget {
       return lines;
   }
 
-  /** The text prompt for Lyria 3.5: pure musical direction, weighted instrumentation, initial knobs, DJ plan, then lyrics. */
+  /**
+   * Builds a cleanly structured Lyria 3.5 prompt with dedicated sections so the model parses each dimension accurately:
+   *   1. MUSIC DESCRIPTION (genre, style, authenticity, sound feel)
+   *   2. MUSIC PARAMETERS (tempo, meter, key, duration, mode, weighted instrumentation, vocal cast)
+   *   3. MOOD & EXPRESSION (mood, knob parameters, DJ performance character, production)
+   *   4. STRUCTURE & ARRANGEMENT (progression arrows and/or DJ section plan)
+   *   5. LYRICS (completely separated from musical instructions)
+   */
   public buildSongPrompt(): string {
       const keys = this.playingChannelKeys();
       // Without the voice mode the song is instrumental: the channel instruments are played, any voice on a channel is not sung
@@ -1943,7 +1950,8 @@ export class LiveMusicHelper extends EventTarget {
       const brief = GENRE_SONG_BRIEF[this.genre];
       const instrumental = voices.length === 0;
       const hasInstruments = instKeys.length > 0;
-      const lyricsGiven = !instrumental && !!this.lyricsText.trim() && !this.lyricsVowelsOnly;
+      const lyrics = this.lyricsText.trim();
+      const lyricsGiven = !instrumental && !!lyrics && !this.lyricsVowelsOnly;
       // An instrumental with the DJ on follows the DJ's section-by-section arrangement instead of a generic form
       const djPlan = instrumental ? this.djSongPlan(minutes) : null;
       // A song with voices and the DJ on: the DJ's performance plan for the singers and the band
@@ -1956,34 +1964,82 @@ export class LiveMusicHelper extends EventTarget {
               ? (hasInstruments ? stripInstrumentClauses(this.genreReference) : this.genreReference)
               : '';
 
-      const lines = [
+      const section = (title: string, body: string[]) => {
+          const clean = body.filter(Boolean);
+          return clean.length ? `### ${title}\n${clean.join('\n')}` : '';
+      };
+
+      // 1. Music description
+      const descriptionBlock = section('MUSIC DESCRIPTION', [
           `Create a ${minutes}-minute ${styleTag} ${instrumental ? 'instrumental piece with no vocals' : 'song with vocals'}.`,
-          `Genre: ${this.genre}. Style: ${this.style}.`,
+          `Genre: ${this.genre} | Style: ${this.style}`,
           ...fidelityLines(this.genre, this.style, hasInstruments),
-          this.mood && this.mood !== 'None' ? `Mood: ${moodPhrase(this.mood)}.` : '',
-          `Tempo: ${this.bpm} BPM, ${this.meter} time. Key: ${this.key}.`,
-          hasInstruments
-              ? `Instruments (strictly only these, ordered by mix prominence): ${this.describeWeightedInstruments(instKeys)}.${this.instrumentsLocked ? ' Do not add any other instruments.' : ''}`
-              : instrumental ? '' : 'A cappella: voices only, no instruments.',
-          voices.length ? `Vocals: ${voices.join('; ')}, ${this.voiceIntensityPhrase()}${regional ? `, ${regional}` : ''}${brief && !this.lyricsVowelsOnly ? `, ${brief.vocals}` : ''}.`
-              : brief && !instrumental && !this.lyricsVowelsOnly ? `Vocals: ${brief.vocals}.` : '',
           soundFeel ? `Sound feel: ${soundFeel}.` : '',
+      ]);
+
+      // 2. Music parameters (technical specs, weighted instrumentation, vocal cast)
+      const paramsBlock = section('MUSIC PARAMETERS', [
+          `Tempo: ${this.bpm} BPM | Meter: ${this.meter} | Key: ${this.key} | Duration: ${minutes} min`,
+          hasInstruments
+              ? `Instrumentation (strictly only these, ordered by mix prominence): ${this.describeWeightedInstruments(instKeys)}.${this.instrumentsLocked ? ' Do not add any other instruments.' : ''}`
+              : instrumental ? '' : 'Instrumentation: A cappella (voices only, no instruments).',
+          voices.length
+              ? `Vocals: ${voices.join('; ')}, ${this.voiceIntensityPhrase()}${regional ? `, ${regional}` : ''}${brief && !this.lyricsVowelsOnly ? `, ${brief.vocals}` : ''}.`
+              : brief && !instrumental && !this.lyricsVowelsOnly ? `Vocals: ${brief.vocals}.` : '',
+      ]);
+
+      // 3. Mood, knobs & musical expression (including DJ personality character)
+      const moodAndKnobsBlock = section('MOOD & EXPRESSION', [
+          this.mood && this.mood !== 'None' ? `Mood: ${moodPhrase(this.mood)}.` : '',
           ...this.describeKnobSettings(),
           ...this.describeModeAndDj(instrumental),
           djPlan ? '' : this.evolutionValue > 0 ? 'Arrangement arc: progressive, building and evolving across sections.' : this.evolutionValue < 0 ? 'Arrangement arc: steady, restrained and minimal.' : '',
-          instrumental ? 'Production: clear, memorable melody, clean high-fidelity stereo mix. Instrumental only: no singing, no vocals, no spoken words.' : 'Production: clear, memorable sung melody, clean high-fidelity stereo mix.'
-      ];
-      const lyrics = this.lyricsText.trim();
-      let words: string;
-      if (djPlan) words = djPlan.join('\n');
-      else if (instrumental) words = `Structure: ${formForLength('[Intro] -> [Theme A] -> [Theme B] -> [Development] -> [Theme A] -> [Outro]', minutes)}`;
-      else if (this.lyricsVowelsOnly) words = 'Lyrics: wordless vocalise on open vowels (ah, oh, ooh), no words.';
-      else if (lyrics) words = `Language: ${this.lyricsLanguage}. Sing these lyrics verbatim with clear pronunciation.\n\n---\nLyrics:\n${lyrics}`;
-      else words = `Language: ${this.lyricsLanguage}. Write original lyrics in ${this.lyricsLanguage}, sung clearly, fitting ${this.meter} time at ${this.bpm} BPM.\n`
-          + `Structure: ${formForLength(brief?.form ?? '[Intro] -> [Verse 1] -> [Chorus] -> [Verse 2] -> [Chorus] -> [Outro]', minutes)}`;
-      if (lyricsGiven) lines.push(vocalPlan ? 'Follow the section order of the lyrics exactly, with the instrumental parts of the performance directions; no extra lyrics.'
-          : 'Follow the section order of the lyrics exactly; add a short instrumental intro and outro, and no extra lyrics.');
-      return [...lines.filter(Boolean), ...(vocalPlan ? ['', vocalPlan.join('\n')] : []), '', words].join('\n');
+          instrumental
+              ? 'Production: clear, memorable melody, clean high-fidelity stereo mix. Instrumental only: no singing, no vocals, no spoken words.'
+              : 'Production: clear, memorable sung melody, clean high-fidelity stereo mix.',
+      ]);
+
+      // 4. Structure & arrangement (Lyria progression arrows + DJ section cues)
+      const progression = instrumental
+          ? formForLength('[Intro] -> [Theme A] -> [Theme B] -> [Development] -> [Theme A] -> [Outro]', minutes)
+          : formForLength(brief?.form ?? '[Intro] -> [Verse 1] -> [Chorus] -> [Verse 2] -> [Chorus] -> [Outro]', minutes);
+      const structureLines: string[] = [];
+      if (djPlan) {
+          structureLines.push(...djPlan);
+      } else if (instrumental || (!lyricsGiven && !this.lyricsVowelsOnly)) {
+          structureLines.push(`Progression: ${progression}`);
+      }
+      if (vocalPlan) {
+          structureLines.push(...vocalPlan);
+      }
+      if (lyricsGiven) {
+          structureLines.push(vocalPlan
+              ? 'Follow the section order of the lyrics exactly, with the instrumental parts of the performance directions; no extra lyrics.'
+              : 'Follow the section order of the lyrics exactly; add a short instrumental intro and outro, and no extra lyrics.');
+      }
+      const structureBlock = section('STRUCTURE & ARRANGEMENT', structureLines);
+
+      // 5. Lyrics (strictly separated from musical instructions)
+      let lyricsBlock = '';
+      if (!instrumental) {
+          if (this.lyricsVowelsOnly) {
+              lyricsBlock = section('LYRICS', ['Wordless vocalise on open vowels (ah, oh, ooh), no words.']);
+          } else if (lyrics) {
+              lyricsBlock = section('LYRICS', [
+                  `Language: ${this.lyricsLanguage}`,
+                  `Delivery: Sing these lyrics verbatim with clear pronunciation.\n\n${lyrics}`,
+              ]);
+          } else {
+              lyricsBlock = section('LYRICS', [
+                  `Language: ${this.lyricsLanguage}`,
+                  `Write original lyrics in ${this.lyricsLanguage}, sung clearly, fitting ${this.meter} time at ${this.bpm} BPM.`,
+              ]);
+          }
+      }
+
+      return [descriptionBlock, paramsBlock, moodAndKnobsBlock, structureBlock, lyricsBlock]
+          .filter(Boolean)
+          .join('\n\n');
   }
 
   /** Asks the server to render the song with Lyria 3.5 and returns the interaction. */
