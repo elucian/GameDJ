@@ -12,7 +12,7 @@ import { TopToolbar, MUSIC_DATA } from './components/TopToolbar';
 import { LeftSidebar } from './components/LeftSidebar';
 import { RightSidebar } from './components/RightSidebar';
 import { VocalDialog } from './components/VocalDialog';
-import { DjPresetDialog, ROBOT_DJ_ID } from './components/DjPresetDialog';
+import { DjPresetDialog } from './components/DjPresetDialog';
 import { Timeline } from './components/Timeline';
 import { getUserId, quotaStatus, recordUsage, reserveQuota, refundQuota, giveBackEarly, unrecordUsage } from './utils/UserQuota';
 import { DURATION_STEPS } from './constants/durations';
@@ -105,7 +105,7 @@ function main() {
           liveMusicHelper.setDjPersonality({
               name, eagerness: config.eagerness, channels: config.channels, maxKnobs: config.maxKnobs ?? 6,
               diversity: config.diversity, complexity: config.complexity, energy: config.energy, atmosphere: config.atmosphere, warmup: config.warmup,
-              country: config.country, homeStyles: config.homeStyles, homeBias: config.homeBias, curious: !!config.curious, arranging: config.arranging, habits: config.habits
+              country: config.country, homeStyles: config.homeStyles, homeBias: config.homeBias, favoriteInstruments: config.favoriteInstruments, curious: !!config.curious, arranging: config.arranging, habits: config.habits
           });
           liveMusicHelper.setTemperature(config.temperature ?? 1.1);
       }
@@ -770,10 +770,11 @@ function main() {
 
   // With its Homeland chance a DJ plays a folk style of its own country; the curious Robot DJ, with its Curiosity
   // chance, studies humanity with any genre (all equally likely). Locked genre or style keep the user's choice.
-  const djPicksOwnStyle = (dj: DjPersonality | null | undefined) => {
-      if (!dj || Math.random() * 100 >= (dj.homeBias ?? 0)) return;
+  const djPicksOwnStyle = (dj: DjPersonality | null | undefined, force = false): boolean => {
+      if (!dj) return false;
+      if (!force && Math.random() * 100 >= (dj.homeBias ?? 0)) return false;
       const pick = dj.curious ? topToolbar.djPickAnyStyle() : dj.homeStyles?.length ? topToolbar.djPickHomeStyle(dj.homeStyles) : null;
-      if (!pick) return;
+      if (!pick) return false;
       syncMainBar();
       rightSidebar.genre = topToolbar.genre; rightSidebar.musicStyle = topToolbar.musicStyle;
       vocalDialog.genre = topToolbar.genre; vocalDialog.musicStyle = topToolbar.musicStyle;
@@ -781,25 +782,28 @@ function main() {
       pdjMidi.setMessage(dj.curious
           ? `DJ ${dj.name.toUpperCase()} STUDIES HUMANITY: ${pick[0].toUpperCase()} · ${pick[1].toUpperCase()}`
           : `DJ ${dj.name.toUpperCase()} PLAYS FROM HOME (${(dj.country || '').toUpperCase()}): ${pick[1].toUpperCase()}`, 'info');
+      return true;
   };
 
-  // DJ activated in the voice mode (songs left): a Voice dialog without voices is rolled with its dice (voices, choir,
-  // language) and gets new lyrics and a title; voices you chose and your lyrics are kept. The DJ then sets the
-  // instruments around the voices (unless the channels are locked): its home style only for a song it sets up itself.
+  // DJ activated in the voice mode (songs left): if no song is present, roll voices and generate lyrics + title.
+  // If a song is already present, never reset or overwrite it — keep the existing lyrics, title, voices and style.
   const djSetsUpVoiceSong = async (superseded: () => boolean) => {
       const dj = liveMusicHelper.djPersonalityInfo;
       const rsLocks = rightSidebar.locks;
-      // Locked voice settings: the DJ leaves the dialog (voices, lyrics, title) alone
-      const newSong = !vocalDialog.hasVoiceSetup && !vocalDialog.locked;
+      const hasSong = !!vocalDialog.vocalText.trim() || !!liveMusicHelper.lyricsText.trim();
+      const needsVoices = !vocalDialog.hasVoiceSetup && !vocalDialog.locked;
+      const newSong = !hasSong && needsVoices;
       if (newSong && !rsLocks.channels) djPicksOwnStyle(dj);
-      if (newSong) {
+      if (needsVoices) {
+          vocalDialog.genre = topToolbar.genre;
+          vocalDialog.musicStyle = topToolbar.musicStyle;
           vocalDialog.randomizeForDj();
           pdjMidi.setMessage(`DJ ${(dj?.name || '').toUpperCase()} SETS UP THE VOICES`, 'info');
       }
       // Taken now: the new instruments mirror back into the dialog while they land on the channels
       const { solos, choir } = vocalDialog.getVoices();
       if (!rsLocks.channels) {
-          await topToolbar.randomizeInstruments({ manifest: rsLocks.manifest, channels: false }, rightSidebar.settings, rightSidebar.currentTab === 'Lyria');
+          await topToolbar.randomizeInstruments({ manifest: rsLocks.manifest, channels: false }, rightSidebar.settings, rightSidebar.currentTab === 'Lyria', dj?.favoriteInstruments);
           if (superseded()) return;
           if (!rsLocks.manifest) {
               // The DJ's preferred channels, but the voice channels always stay on stage
@@ -817,8 +821,8 @@ function main() {
       } else placeVoices();
       rightSidebar.voiceEnabled = true;
       refreshPromptPanel();
-      // A new song gets its words (in the background: Record waits while lyrics are being written)
-      if (newSong && !vocalDialog.vocalText.trim()) generateDialogLyrics(topToolbar.genre, vocalDialog.language);
+      // Only generate lyrics when no song is present (never overwrite an existing song on DJ change)
+      if (!hasSong && !lyricsBusy) generateDialogLyrics(topToolbar.genre, vocalDialog.language);
   };
 
   // The DJ was switched on (Apply in the DJ dialog, the app starting) or off: it plans the take or steps down
@@ -863,7 +867,7 @@ function main() {
               // to follow the new genre; locked genre or style keep the user's choice
               if (!rsLocks.channels) djPicksOwnStyle(liveMusicHelper.djPersonalityInfo);
               if (!rsLocks.channels) {
-                  await topToolbar.randomizeInstruments({ manifest: rsLocks.manifest, channels: false }, rightSidebar.settings, false);
+                  await topToolbar.randomizeInstruments({ manifest: rsLocks.manifest, channels: false }, rightSidebar.settings, false, liveMusicHelper.djPersonalityInfo?.favoriteInstruments);
                   if (superseded()) return;
               }
 
@@ -877,10 +881,11 @@ function main() {
               rightSidebar.finalizeDiceChannels();
 
               topToolbar.djPickMood();
-              // The DJ's character sets the evolution slider
+              // The DJ's character sets the evolution slider and knobs
               const evo = djEvolutionFor(liveMusicHelper.djPersonalityInfo);
               rightSidebar.setEvolution(evo);
               liveMusicHelper.setEvolution(evo);
+              liveMusicHelper.applyGenreKnobs();
 
               liveMusicHelper.generatePerformancePlan();
               pdjMidi.setMessage(`DJ ${(liveMusicHelper.djPersonalityInfo?.name || '').toUpperCase()} SELECTED`, "info");
@@ -915,7 +920,7 @@ function main() {
   on(leftSidebar, 'mode-changed', ((e) => {
       cancelAutoLoop();
       let mode = e.detail;
-      // No songs left: neither you nor the DJ can switch to the voice mode (a live take cannot sing)
+      // No songs left: neither you nor the DJ can switch to the voice mode
       if (mode === 'VOCALIZATION' && !songsAvailable()) {
           mode = 'DIVERSITY';
           leftSidebar.primaryMode = mode;
@@ -926,9 +931,32 @@ function main() {
       
       pdjMidi.setMessage(`MODE: ${mode}`, 'info');
 
-      // Without the voice mode there are no voice instruments: the channels get the genre's recommended ones
       rightSidebar.voiceEnabled = mode === 'VOCALIZATION';
-      replaceVocalInstruments();
+      if (mode === 'VOCALIZATION') {
+          // Switching to voice mode: if no song is present, automatically select voices and generate a song
+          vocalDialog.genre = topToolbar.genre;
+          vocalDialog.musicStyle = topToolbar.musicStyle;
+          const hasSong = !!vocalDialog.vocalText.trim() || !!liveMusicHelper.lyricsText.trim();
+          if (!vocalDialog.hasVoiceSetup && !vocalDialog.locked) {
+              vocalDialog.randomizeForDj();
+          }
+          const { solos, choir } = vocalDialog.getVoices();
+          if (!rightSidebar.locks.channels && (solos.length > 0 || choir !== 'None')) {
+              const voiced = applyDialogVoices(solos, choir);
+              replaceVocalInstruments(voiced, true);
+              liveMusicHelper.setVoiceCast(solos);
+              rightSidebar.finalizeDiceChannels();
+              vocalDialog.setVoices(solos, choir);
+          } else {
+              placeVoices();
+          }
+          if (!hasSong && !lyricsBusy) {
+              generateDialogLyrics(topToolbar.genre, vocalDialog.language);
+          }
+      } else {
+          // Without the voice mode there are no voice instruments: the channels get the genre's recommended ones
+          replaceVocalInstruments();
+      }
       refreshPromptPanel();
   }));
 
@@ -979,13 +1007,12 @@ function main() {
   on(leftSidebar, 'randomize', async () => {
       cancelAutoLoop();
       if (liveMusicHelper.playbackState !== 'stopped') return;
-      // The dice make a random setup and hand it to the Robot DJ: it conducts what the dice rolled,
-      // without planning its own instruments, from the next Record
+      // Keep the currently selected DJ on deck and roll everything using its preferences (styles, instruments, channels, knobs, evolution)
       djRequest++; // a DJ plan still being prepared is dropped
+      const dj = liveMusicHelper.djPersonalityInfo;
+      const djName = (dj?.name || 'DJ').toUpperCase();
       deactivateDj();
-      djPresetDialog.putOnDeck(ROBOT_DJ_ID);
       leftSidebar.isConductorActive = true;
-      pdjMidi.setMessage('DICE: DJ ROBOT TAKES OVER', 'info');
       await liveMusicHelper.clearRecording(); 
       timeline.hasRecording = false; 
       leftSidebar.hasRecording = false;
@@ -993,14 +1020,11 @@ function main() {
       leftSidebar.isShuffling = true;
       clearTopPanels();
 
-      // 1. Ordered Dice Roll for Parameters (GENRE -> STYLE -> MOOD -> KEY -> TEMPO -> METER)
-      // Suppress events to prevent premature UI updates
-      const currentMood = topToolbar.currentMood;
-
-      topToolbar.currentMood = currentMood;
+      // 1. Ordered Dice Roll for Parameters (GENRE -> STYLE -> MOOD -> KEY -> TEMPO -> METER), favoring the DJ's preferred styles
       rightSidebar.resetWeightsToZero();
 
       topToolbar.randomize(true);
+      djPicksOwnStyle(dj);
       // randomize(true) stays silent about genre, style, mood and key: hand the new main bar to the music engine
       syncMainBar();
 
@@ -1010,31 +1034,39 @@ function main() {
       vocalDialog.genre = topToolbar.genre;
       vocalDialog.musicStyle = topToolbar.musicStyle;
 
-      // 3. Duration and evolution are rolled too, unless the manifest is locked (then the current ones are kept)
+      // 3. Duration and evolution follow the DJ's character unless the manifest is locked
       if (!rightSidebar.locks.manifest) {
           const steps = DURATION_STEPS;
           const mins = rightSidebar.setDuration(steps[Math.floor(Math.random() * steps.length)].value);
           liveMusicHelper.setMaxDuration(mins); timeline.maxDuration = mins * 60;
-          rightSidebar.setEvolution(Math.floor(Math.random() * 13) - 6); // -6..+6
+          const evo = djEvolutionFor(dj);
+          rightSidebar.setEvolution(evo);
           syncBars();
       }
       const currentEvo = rightSidebar.evolution;
       liveMusicHelper.setEvolution(currentEvo);
       
-      // 4. Update Instruments and Manifest based on Style Matrix for current tab
+      // 4. Update Instruments and Manifest based on Style Matrix, favoring the DJ's favorite instruments and channels
       const rsLocks = rightSidebar.locks;
       // Dice roll will not change the TAB
       const isLyria = rightSidebar.currentTab === 'Lyria';
       
-      // Pass genre/style explicitly (via topToolbar property) to randomizeInstruments
-      await topToolbar.randomizeInstruments({ manifest: rsLocks.manifest, channels: rsLocks.channels }, rightSidebar.settings, isLyria);
+      await topToolbar.randomizeInstruments({ manifest: rsLocks.manifest, channels: rsLocks.channels }, rightSidebar.settings, isLyria, dj?.favoriteInstruments);
       
-      // Dice roll switches on a number of tracks that suits the genre (the DJ may thin them out later with its manifesto)
-      rightSidebar.enableAllChannels();
+      if (!rsLocks.manifest && !rsLocks.channels) {
+          const keep = chooseDjManifest(topToolbar.genre, dj?.channels, dj?.complexity);
+          if (liveMusicHelper.generationMode === 'VOCALIZATION') {
+              const { solos, choir } = vocalDialog.getVoices();
+              if (solos.length && !keep.includes(LYRIA_VOICE_CHANNELS.solo)) keep.push(LYRIA_VOICE_CHANNELS.solo);
+              if (choir !== 'None' && !keep.includes(LYRIA_VOICE_CHANNELS.choir)) keep.push(LYRIA_VOICE_CHANNELS.choir);
+          }
+          rightSidebar.applyDjManifest(keep);
+      } else {
+          rightSidebar.enableAllChannels();
+      }
 
-      // Knobs stay visible and take the values that suit the new genre and style (authentic sound)
-      // ONLY if we are not actively conducting or using the voice mode that needs them
-      if (!liveMusicHelper.conductorMode && liveMusicHelper.generationMode !== 'VOCALIZATION') {
+      // Knobs take the values that suit the new genre, style, and the selected DJ's preferences
+      if (liveMusicHelper.generationMode !== 'VOCALIZATION') {
           liveMusicHelper.applyGenreKnobs();
       }
       
@@ -1056,11 +1088,12 @@ function main() {
       // Stop shuffling
       leftSidebar.isShuffling = false;
 
-      // 6. Apply Special Reference Instruction (follows the genre and style of the main bar)
+      // 6. Apply Special Reference Instruction and regenerate the DJ's performance plan
       diceReferenceActive = true;
       applyGenreReference(true);
+      liveMusicHelper.generatePerformancePlan();
 
-      pdjMidi.setMessage(`DICE ROLL: ${topToolbar.genre}, ${topToolbar.musicStyle} (${newMode})`, 'info');
+      pdjMidi.setMessage(`DICE (DJ ${djName}): ${topToolbar.genre}, ${topToolbar.musicStyle} (${newMode})`, 'info');
       
       setTimeout(() => { leftSidebar.isShuffling = false; }, 800);
   });
@@ -1073,8 +1106,11 @@ function main() {
       takeRating.cancel(); // Reset stops the music without asking
       ratingDialog.show = false;
       await liveMusicHelper.stop(true); 
-      // The DJ stays on deck (it rests until the next Record)
+      // Keep the selected DJ on deck and reset the studio to its preferences (style, instruments, channels, knobs, evolution)
+      const dj = liveMusicHelper.djPersonalityInfo;
+      const djName = (dj?.name || 'DJ').toUpperCase();
       deactivateDj();
+      leftSidebar.isConductorActive = true;
       djEngagingCountdown = false;
       rightSidebar.playbackState = 'stopped';
       topToolbar.playbackState = 'stopped';
@@ -1087,12 +1123,38 @@ function main() {
       timeline.resetHistory(true);
       rightSidebar.reset(); 
       pdjMidi.reset(); 
-      // Power: voice off and primary mode DIVERSITY, also on locked channels
+      // Power: reset the song (lyrics, title, voices, recording), voice off and primary mode DIVERSITY
+      lyricsRun++;
+      timeline.lyricsFailed = false;
+      vocalDialog.resetSong();
+      liveMusicHelper.setLyrics('', undefined, false);
+      liveMusicHelper.setVoiceCast([]);
       voiceOffToDiversity(true);
-      liveMusicHelper.setEvolution(0);
-      rightSidebar.setEvolution(0);
+
+      // Favor the selected DJ's preferred style, mood, favorite instruments, channels, evolution and knobs
+      djPicksOwnStyle(dj, !dj?.curious && !!dj?.homeStyles?.length);
+      topToolbar.djPickMood();
+      syncMainBar();
+      rightSidebar.genre = topToolbar.genre;
+      rightSidebar.musicStyle = topToolbar.musicStyle;
+      vocalDialog.genre = topToolbar.genre;
+      vocalDialog.musicStyle = topToolbar.musicStyle;
+      syncBars();
+
+      await topToolbar.randomizeInstruments({ manifest: false, channels: false }, rightSidebar.settings, rightSidebar.currentTab === 'Lyria', dj?.favoriteInstruments);
+      const keep = chooseDjManifest(topToolbar.genre, dj?.channels, dj?.complexity);
+      rightSidebar.applyDjManifest(keep);
+      replaceVocalInstruments([], true, true);
+      rightSidebar.finalizeDiceChannels();
+
+      const evo = djEvolutionFor(dj);
+      liveMusicHelper.setEvolution(evo);
+      rightSidebar.setEvolution(evo);
+      liveMusicHelper.applyGenreKnobs();
+      liveMusicHelper.generatePerformancePlan();
       
       clearTopPanels();
+      pdjMidi.setMessage(`RESET (DJ ${djName}): ${topToolbar.genre}, ${topToolbar.musicStyle}`, 'info');
       setTimeout(() => { leftSidebar.isResetting = false; }, 800);
   });
 

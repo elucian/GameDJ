@@ -5,7 +5,7 @@
 */
 import { css, html, LitElement } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { pickAnyStyle, pickHomeStyle } from '../utils/DjPicks';
+import { pickAnyStyle, pickHomeStyle, pickPreferredInstrument } from '../utils/DjPicks';
 import { live } from 'lit/directives/live.js';
 import type { PlaybackState, InstrumentSet } from '../types';
 import { isVocalInstrument } from '../music/vocabulary';
@@ -1303,8 +1303,9 @@ export class TopToolbar extends LitElement {
    * the genre or style is locked or no home style exists in the app.
    */
   public djPickHomeStyle(homes: [string, string][]): [string, string] | null {
-    if (this.locked.genre || this.locked.style) return null;
-    const pick = pickHomeStyle(MUSIC_DATA, homes);
+    if (this.locked.style) return null;
+    const candidates = this.locked.genre ? homes.filter(([g]) => g === this.genre) : homes;
+    const pick = pickHomeStyle(MUSIC_DATA, candidates);
     if (!pick) return null;
     const [genre, style] = pick;
     this.genre = genre;
@@ -1442,7 +1443,7 @@ export class TopToolbar extends LitElement {
      this.randomizeInstruments();
   }
 
-  public async randomizeInstruments(locks?: { manifest: boolean; channels: boolean }, currentInstruments?: InstrumentSet, isLiraMode: boolean = false) {
+  public async randomizeInstruments(locks?: { manifest: boolean; channels: boolean }, currentInstruments?: InstrumentSet, isLiraMode: boolean = false, favoriteInstruments?: string[]) {
       const genreDef = MUSIC_DATA[this.genre];
       const sig = genreDef.styles[this.musicStyle];
       if (!sig) return;
@@ -1472,11 +1473,12 @@ export class TopToolbar extends LitElement {
           });
       }
 
-      // Second pass: pick unique instruments for remaining channels
+      // Second pass: pick unique instruments for remaining channels (favoring the DJ's favorite instruments when they fit)
       channels.forEach(ch => {
           if (chosenInstruments[ch] !== undefined) return;
 
-          const pool = poolFor(ch, Math.random() < 0.35);
+          const widen = Math.random() < 0.35 || !!favoriteInstruments?.length;
+          const pool = poolFor(ch, widen);
 
           // Filter out already used instruments to ensure uniqueness across channels
           let availablePool = pool.filter((item: string) => !usedInstruments.has(item));
@@ -1484,7 +1486,7 @@ export class TopToolbar extends LitElement {
               availablePool = pool; // Fallback if pool is exhausted
           }
 
-          const chosen = availablePool.length > 0 ? availablePool[Math.floor(Math.random() * availablePool.length)] : "";
+          const chosen = pickPreferredInstrument(availablePool, favoriteInstruments);
           chosenInstruments[ch] = chosen;
           if (chosen) {
               usedInstruments.add(chosen);

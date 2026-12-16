@@ -260,6 +260,15 @@ export class VocalDialog extends LitElement {
    * locked; the language changes unless the language is locked. Lyrics and song title are never touched, and the
    * voice mode is not switched on or off (the formation only reaches the channels with Apply).
    */
+  /** Reset button (power): clears the song (lyrics, title, voices, choir) without closing or firing cancel. */
+  public resetSong() {
+      this.activeSoloVoices = { Soprano: false, Alto: false, Tenor: false, Baritone: false };
+      this.selectedChoir = 'None';
+      this.vocalText = '';
+      this.songName = '';
+      this.lyricsError = '';
+  }
+
   /** The DJ found no voices: it rolls the whole dialog (voices, choir, language), also when the settings are locked. */
   public randomizeForDj() { if (!this.locked) this.randomizeFormation(true); }
 

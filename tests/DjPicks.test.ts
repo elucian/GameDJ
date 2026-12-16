@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pickAnyStyle, pickHomeStyle, type StyleCatalog } from '../utils/DjPicks';
+import { pickAnyStyle, pickHomeStyle, pickPreferredInstrument, type StyleCatalog } from '../utils/DjPicks';
 
 /** Genres with very different numbers of styles: the Robot must still pick each genre equally often */
 const catalog: StyleCatalog = {
@@ -64,5 +64,24 @@ describe('pickHomeStyle', () => {
   it('has nothing to pick without a valid home style', () => {
     expect(pickHomeStyle(catalog, [])).toBeNull();
     expect(pickHomeStyle(catalog, [['Nowhere', 'X']])).toBeNull();
+  });
+});
+
+describe('pickPreferredInstrument', () => {
+  it('strongly favors matching favorite instruments when present in the pool', () => {
+    const random = seeded(101);
+    const pool = ['Piano', 'Guitar', 'Flute', 'Trumpet', 'Cimbalom', 'Organ'];
+    let favHits = 0;
+    const N = 2000;
+    for (let i = 0; i < N; i++) {
+      if (pickPreferredInstrument(pool, ['cimbalom'], 0.75, random) === 'Cimbalom') favHits++;
+    }
+    expect(favHits / N).toBeGreaterThan(0.7);
+  });
+
+  it('falls back to the pool when no favorites match or pool is empty', () => {
+    const pool = ['Piano', 'Organ'];
+    expect(pool).toContain(pickPreferredInstrument(pool, ['Sitar']));
+    expect(pickPreferredInstrument([], ['Piano'])).toBe('');
   });
 });

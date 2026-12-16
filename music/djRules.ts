@@ -48,6 +48,8 @@ export interface DjPersonality {
     /** Folk styles of the DJ's own country ([genre, style]) and the chance (0-100) to play one */
     homeStyles?: [string, string][];
     homeBias?: number;
+    /** Instruments this DJ favors when picking channels (matched against the active style/genre pool) */
+    favoriteInstruments?: string[];
     /** The Robot DJ studies humanity: instead of home styles, homeBias is the chance to pick any genre (all equally) and a style of it */
     curious?: boolean;
     /** How the DJ likes to arrange a piece (solo turns, dialogs, stabs, breaks...) */

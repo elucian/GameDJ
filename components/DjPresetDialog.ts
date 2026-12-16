@@ -32,6 +32,8 @@ export interface DjConfig {
   homeStyles: [string, string][];
   /** Chance (0-100) that the DJ, planning a piece, picks one of its home styles (genre, style and channels unlocked) */
   homeBias: number;
+  /** Instruments this DJ favors when setting up channels */
+  favoriteInstruments: string[];
   /** The Robot DJ: no home, it studies humanity; homeBias is then its Curiosity, the chance to pick any genre (all equally) */
   curious?: boolean;
   /** How the DJ likes to arrange a piece (solo turns, dialogs, stabs, breaks...), for planning the song */
@@ -68,6 +70,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: ROBOT_DJ_ID, name: 'Robot', gender: 'android', country: 'Android', age: 0,
     tagline: 'An AI that gained consciousness and took form: an aristocratic ancient android from the celestial spheres, with a bare silver head, a gold headband, sapphire eyes and a headset with a mic. He studies humanity to become more human himself, making random music in every genre equally to learn how we react to it.',
     homeStyles: [], homeBias: 80, curious: true,
+    favoriteInstruments: [],
     arranging: [], habits: 50,
     channels: { ...ALL_CHANNELS }, eagerness: 50, diversity: 50, complexity: 50, energy: 50, atmosphere: 50, warmup: 5, temperature: 1.1, maxKnobs: 6
   },
@@ -75,6 +78,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'diego', name: 'Diego', gender: 'man', country: 'Spain', age: 31,
     tagline: 'Rhythm first. Hot percussion, palmas and stabs, a finale that speeds up.',
     homeStyles: [['Spanish', 'Flamenco'], ['Spanish', 'Paso Doble'], ['Spanish', 'Bolero'], ['Spanish', 'Guitar']], homeBias: 45,
+    favoriteInstruments: ['Flamenco Guitar', 'Spanish Guitar', 'Classical Guitar', 'Cajon', 'Palmas Handclaps', 'Castanets', 'Trumpet'],
     arranging: ['percussion break', 'stabs', 'call and response', 'accelerando ending'], habits: 80,
     channels: { ...ALL_CHANNELS }, eagerness: 82, diversity: 50, complexity: 55, energy: 86, atmosphere: 30, warmup: 4, temperature: 1.3, maxKnobs: 7
   },
@@ -82,6 +86,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'jiwoo', name: 'Ji-woo', gender: 'woman', country: 'Korea', age: 24,
     tagline: 'Club energy from Seoul. Hooks first, builds and drops, hands on the knobs from bar one.',
     homeStyles: [['Oriental', 'Korean Folk'], ['Pop', 'K-Pop']], homeBias: 40,
+    favoriteInstruments: ['Synthesizer', 'Synth Bass', 'Electronic Drums', 'Bell Synth', 'Drum Kit', 'Electric Guitar'],
     arranging: ['hook first', 'build and drop', 'stabs', 'call and response'], habits: 85,
     channels: { ...ALL_CHANNELS }, eagerness: 90, diversity: 70, complexity: 60, energy: 92, atmosphere: 35, warmup: 3, temperature: 1.4, maxKnobs: 8
   },
@@ -89,6 +94,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'aria', name: 'Aria', gender: 'woman', country: 'Italy', age: 29,
     tagline: 'Cinematic and operatic. Layers enter one by one into a slow, rich swell, without drums.',
     homeStyles: [['European', 'Neapolitan Song'], ['European', 'Tarantella'], ['Opera', 'Romantic Opera'], ['Opera', 'Baroque Opera'], ['Western', 'Spaghetti Western']], homeBias: 45,
+    favoriteInstruments: ['Violin', 'Cello', 'Strings', 'String Orchestra', 'Symphony Orchestra', 'Harp', 'Mandolin', 'Piano'],
     arranging: ['layers enter one by one', 'cinematic swell', 'a cappella opening', 'no drums'], habits: 85,
     channels: { ...ALL_CHANNELS, rhythm: false }, eagerness: 45, diversity: 60, complexity: 85, energy: 50, atmosphere: 78, warmup: 10, temperature: 1.2, maxKnobs: 7
   },
@@ -96,6 +102,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'ioana', name: 'Ioana', gender: 'woman', country: 'Romania', age: 42,
     tagline: 'Lautar spirit. A free doina opening, violin and cimbalom in dialog, a hora that runs faster to the end.',
     homeStyles: [['Romanian', 'Doina'], ['Romanian', 'Hora'], ['Romanian', 'Sârbă'], ['Romanian', 'Lautareasca'], ['Romanian', 'Bănățeană'], ['Romanian', 'Colinde']], homeBias: 50,
+    favoriteInstruments: ['Violin', 'Cimbalom', 'Pan Flute', 'Accordion', 'Clarinet', 'Double Bass'],
     arranging: ['free rubato opening', 'instrument dialog', 'accelerando ending'], habits: 80,
     channels: { ...ALL_CHANNELS }, eagerness: 60, diversity: 65, complexity: 60, energy: 70, atmosphere: 55, warmup: 6, temperature: 1.2, maxKnobs: 6
   },
@@ -103,6 +110,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'marcus', name: 'Marcus', gender: 'man', country: 'Texas, USA', age: 45,
     tagline: 'Groove classicist from West Texas. Tight pocket, guitar and fiddle trading licks, few surprises.',
     homeStyles: [['Western', 'Country'], ['Western', 'Honky Tonk'], ['Western', 'Texas Swing'], ['Western', 'Bluegrass'], ['Western', 'Cowboy Ballad'], ['Western', 'Western Swing']], homeBias: 45,
+    favoriteInstruments: ['Acoustic Guitar', 'Steel Guitar', 'Electric Guitar', 'Violin', 'Banjo', 'Harmonica', 'Upright Bass', 'Drum Kit'],
     arranging: ['instrument trading', 'stop-time break', 'tag ending'], habits: 70,
     channels: { ...ALL_CHANNELS, alto: false }, eagerness: 55, diversity: 30, complexity: 45, energy: 60, atmosphere: 50, warmup: 7, temperature: 1.0, maxKnobs: 6
   },
@@ -110,6 +118,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'luc', name: 'Luc', gender: 'man', country: 'France', age: 58,
     tagline: 'Smooth, warm and patient. Impressionist colours, musette waltzes, long intros and slow fades.',
     homeStyles: [['European', 'French Musette'], ['Classic', 'Impressionist'], ['Victorian', 'Parlour Waltz']], homeBias: 40,
+    favoriteInstruments: ['Accordion', 'Piano', 'Flute', 'Cello', 'Harp', 'Clarinet', 'Double Bass'],
     arranging: ['long intro', 'soft dynamics', 'solo turns', 'fade out'], habits: 75,
     channels: { ...ALL_CHANNELS }, eagerness: 35, diversity: 55, complexity: 40, energy: 35, atmosphere: 85, warmup: 12, temperature: 1.0, maxKnobs: 5
   },
@@ -117,6 +126,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'siobhan', name: 'Siobhán', gender: 'woman', country: 'Ireland', age: 63,
     tagline: 'Session elder. Tunes in sets, a slow air into a jig into a reel, solo turns around the circle.',
     homeStyles: [['Irish', 'Air'], ['Irish', 'Jig'], ['Irish', 'Reel'], ['Irish', 'Folk'], ['Irish', 'Celtic Folk']], homeBias: 50,
+    favoriteInstruments: ['Violin', 'Whistle', 'Flute', 'Uilleann Pipes', 'Harp', 'Accordion', 'Bodhran', 'Acoustic Guitar'],
     arranging: ['tune set', 'solo turns', 'unaccompanied verse', 'tag ending'], habits: 90,
     channels: { ...ALL_CHANNELS }, eagerness: 50, diversity: 75, complexity: 50, energy: 60, atmosphere: 55, warmup: 8, temperature: 1.1, maxKnobs: 5
   },
@@ -124,6 +134,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'viktor', name: 'Viktor', gender: 'man', country: 'Russia', age: 66,
     tagline: 'Conservatory veteran turned experimenter. Slow builds, sudden key lifts, surprise solos, a grand finale.',
     homeStyles: [['European', 'Russian Folk'], ['Classic', 'Romantic'], ['Spiritual', 'Byzantine Chant']], homeBias: 40,
+    favoriteInstruments: ['Piano', 'Balalaika', 'Cello', 'Violin', 'Symphony Orchestra', 'French Horn', 'Timpani'],
     arranging: ['slow build', 'key lift', 'surprise solo', 'grand finale'], habits: 75,
     channels: { ...ALL_CHANNELS }, eagerness: 70, diversity: 92, complexity: 92, energy: 72, atmosphere: 60, warmup: 4, temperature: 2.0, maxKnobs: 9
   },
@@ -131,6 +142,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'imani', name: 'Imani', gender: 'woman', country: 'Chicago, USA', age: 38,
     tagline: 'Blues lover from the South Side. Slow-burning builds, call and response, stop-time breaks that hit hard.',
     homeStyles: [['Blues', 'Chicago Blues'], ['Blues', 'Delta Blues'], ['Blues', 'Soul Blues'], ['Blues', 'Texas Blues'], ['Spiritual', 'Gospel']], homeBias: 50,
+    favoriteInstruments: ['Electric Guitar', 'Harmonica', 'Organ', 'Piano', 'Electric Bass', 'Drum Kit', 'Saxophone'],
     arranging: ['slow build', 'call and response', 'stop-time break', 'tag ending'], habits: 85,
     channels: { ...ALL_CHANNELS }, eagerness: 55, diversity: 55, complexity: 50, energy: 68, atmosphere: 62, warmup: 6, temperature: 1.1, maxKnobs: 6
   },
@@ -138,6 +150,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'desmond', name: 'Desmond', gender: 'man', country: 'Jamaica', age: 33,
     tagline: 'Jazz specialist from Kingston. Heads and solos, trading fours, a surprise solo, a cool fade with an island lilt.',
     homeStyles: [['Jazz', 'Bebop'], ['Jazz', 'Cool Jazz'], ['Jazz', 'Jazz Fusion'], ['Jazz', 'Acid Jazz'], ['Jazz', 'Smooth Jazz'], ['Hawaiian', 'Island Reggae']], homeBias: 50,
+    favoriteInstruments: ['Saxophone', 'Trumpet', 'Piano', 'Electric Piano', 'Upright Bass', 'Double Bass', 'Electric Bass', 'Drum Kit'],
     arranging: ['instrument trading', 'solo turns', 'surprise solo', 'fade out'], habits: 85,
     channels: { ...ALL_CHANNELS }, eagerness: 60, diversity: 80, complexity: 80, energy: 58, atmosphere: 55, warmup: 5, temperature: 1.3, maxKnobs: 7
   },
@@ -145,6 +158,7 @@ const DEFAULT_DJS: DjConfig[] = [
     id: 'hao', name: 'Hao', gender: 'man', country: 'Beijing, China', age: 23,
     tagline: 'Sophisticated Beijing youngster with a conservatory ear and club taste. Guzheng meets deep house: layers enter one by one, instruments in dialog, a key lift and a polished drop.',
     homeStyles: [['Oriental', 'Chinese Traditional'], ['Electronic', 'Deep House'], ['Pop', 'Synth-Pop'], ['Classic', 'Modern Classical']], homeBias: 40,
+    favoriteInstruments: ['Guzheng', 'Erhu', 'Synthesizer', 'Synth Bass', 'Electronic Drums', 'Piano', 'Strings'],
     arranging: ['layers enter one by one', 'instrument dialog', 'key lift', 'build and drop'], habits: 80,
     channels: { ...ALL_CHANNELS }, eagerness: 70, diversity: 65, complexity: 75, energy: 72, atmosphere: 60, warmup: 4, temperature: 1.2, maxKnobs: 7
   }
@@ -171,7 +185,7 @@ const isAndroid = (d: DjConfig) => d.id === ROBOT_DJ_ID;
 /** Under the name: where the DJ comes from and the age (the android has neither) */
 const origin = (d: DjConfig) => isAndroid(d) ? 'Conscious android' : `${d.country} · ${d.age}`;
 
-const clone = (list: DjConfig[]): DjConfig[] => list.map(d => ({ ...d, channels: { ...d.channels }, homeStyles: d.homeStyles.map(h => [...h] as [string, string]), arranging: [...d.arranging] }));
+const clone = (list: DjConfig[]): DjConfig[] => list.map(d => ({ ...d, channels: { ...d.channels }, homeStyles: d.homeStyles.map(h => [...h] as [string, string]), favoriteInstruments: [...d.favoriteInstruments], arranging: [...d.arranging] }));
 
 /** Raise when a portrait is redrawn: browsers keep the old picture in their cache otherwise */
 const PORTRAIT_VERSION = 11;
@@ -387,6 +401,7 @@ export class DjPresetDialog extends LitElement {
                 <div class="big">${portrait(p)}</div>
                 <div style="flex: 1; min-width: 0"><div class="name-row"><h3>${p.name}</h3><div class="rating">${stars(p, true)}</div></div><p>${origin(p)}</p><p>${p.tagline}</p>
                   <div class="home">${isAndroid(p) ? html`Studies: <b>every genre equally</b>` : html`Home styles: <b>${p.homeStyles.map(h => h[1]).join(', ')}</b>`}</div>
+                  ${p.favoriteInstruments.length ? html`<div class="home">Favorite instruments: <b>${p.favoriteInstruments.join(', ')}</b></div>` : ''}
                 </div>
               </div>
 

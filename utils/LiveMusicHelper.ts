@@ -543,7 +543,7 @@ export class LiveMusicHelper extends EventTarget {
       const target = new Map<string, number>();
       for (const knob of ['Guidance', 'Density', 'Brightness', 'Variation']) {
           const def = profile[knob]?.[2];
-          if (def !== undefined) target.set(knob, clamp(def + (styleAdj[knob] || 0)));
+          if (def !== undefined) target.set(knob, clamp(def + (styleAdj[knob] || 0) + djKnobBias(this.djPersonality, knob)));
       }
       this.getKnobTargetsForStage('main').forEach(t => target.set(t.parameterName, clamp(t.targetValue)));
       this.prompts.forEach(p => {

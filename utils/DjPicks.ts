@@ -19,3 +19,24 @@ export function pickHomeStyle(catalog: StyleCatalog, homes: [string, string][], 
     const valid = homes.filter(([g, st]) => !!catalog[g]?.styles[st]);
     return valid.length ? pickOne(valid, random) : null;
 }
+
+/**
+ * Picks an instrument from `pool`, strongly favoring any that match the DJ's `favorites` (exact match,
+ * case-insensitive). `favorChance` (default 0.75) lets the DJ usually pick a favorite while still exploring.
+ */
+export function pickPreferredInstrument(
+    pool: string[],
+    favorites?: string[],
+    favorChance = 0.75,
+    random: () => number = Math.random
+): string {
+    if (pool.length === 0) return '';
+    if (favorites?.length) {
+        const favSet = new Set(favorites.map(f => f.toLowerCase()));
+        const matches = pool.filter(item => favSet.has(item.toLowerCase()));
+        if (matches.length > 0 && random() < favorChance) {
+            return pickOne(matches, random);
+        }
+    }
+    return pickOne(pool, random);
+}
