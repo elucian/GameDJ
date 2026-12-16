@@ -81,22 +81,67 @@ describe('Lyria 3.5 all-mode song prompts', () => {
     }
   });
 
-  it('builds an instrumental prompt with adventurous direction in DIVERSITY mode', async () => {
-    const h = await makeHelper(helper => helper.setGenerationMode('DIVERSITY'));
+  it('builds an instrumental prompt with weighted instruments and adventurous direction in DIVERSITY mode', async () => {
+    const h = await makeHelper(helper => {
+      helper.setGenerationMode('DIVERSITY');
+      helper.setInstruments(band({
+        lead: ch('Trumpet', { weight: 1.4 }),
+        harmonic: ch('Piano', { weight: 0.8 }),
+        bass: ch('Upright Bass', { weight: 0.55 }),
+        rhythm: ch('Drum Kit', { weight: 0.25 }),
+      }));
+    });
     const prompt = h.buildSongPrompt();
     expect(prompt).toContain('instrumental piece with no vocals');
-    expect(prompt).toContain('Instruments (only these): Trumpet, Piano, Upright Bass, Drum Kit.');
-    expect(prompt).toMatch(/adventurous, varied phrasing/i);
+    expect(prompt).toContain('Trumpet (featured front lead melody)');
+    expect(prompt).toContain('Piano (prominent chords)');
+    expect(prompt).toContain('Upright Bass (supporting bassline)');
+    expect(prompt).toContain('Drum Kit (subtle background rhythm)');
+    expect(prompt.indexOf('Trumpet')).toBeLessThan(prompt.indexOf('Drum Kit'));
+    expect(prompt).toMatch(/Direction \(Diversity\)/);
   });
 
-  it('builds an instrumental prompt with studio production direction in QUALITY mode', async () => {
-    const h = await makeHelper(helper => helper.setGenerationMode('QUALITY'));
+  it('includes initial knob settings (including Density, Brightness, Variation, Guidance) and resolves conflicts', async () => {
+    const h = await makeHelper(helper => {
+      helper.setGenerationMode('QUALITY');
+      helper.setWeightedPrompts(new Map([
+        ['k0', { promptId: 'k0', text: 'Density', weight: 1.6, volume: 0.8, color: '#fff' }],
+        ['k1', { promptId: 'k1', text: 'Space', weight: 0.4, volume: 0.2, color: '#fff' }], // conflicts with Density
+        ['k2', { promptId: 'k2', text: 'Brightness', weight: 1.5, volume: 0.75, color: '#fff' }],
+        ['k3', { promptId: 'k3', text: 'Variation', weight: 0.5, volume: 0.25, color: '#fff' }],
+        ['k4', { promptId: 'k4', text: 'Guidance', weight: 1.4, volume: 0.7, color: '#fff' }],
+      ]));
+    });
     const prompt = h.buildSongPrompt();
-    expect(prompt).toContain('instrumental piece with no vocals');
-    expect(prompt).toMatch(/cohesive, polished studio production/i);
+    expect(prompt).toMatch(/strong busy, note-dense playing/);
+    expect(prompt).toMatch(/strong bright, sparkling tone/);
+    expect(prompt).toMatch(/subtle evolving variations/);
+    expect(prompt).not.toMatch(/spacious, natural reverb/); // weaker conflicting knob dropped
+    expect(prompt).toMatch(/Adherence: follow the specified/);
+    expect(prompt).toMatch(/Direction \(Quality\)/);
   });
 
-  it('builds a vocal song prompt with lyrics in VOCALIZATION mode', async () => {
+  it('describes DJ personality and section plan cleanly without leaking DJ names or competing instruments', async () => {
+    const h = await makeHelper(helper => {
+      helper.setGlobalSettings({ genre: 'Hawaiian', style: 'Traditional Hula', key: 'C Major', bpm: 100, meter: '4/4' });
+      helper.setGenerationMode('DIVERSITY');
+      helper.setDjPersonality({
+        name: 'Viktor', country: 'Russia', eagerness: 80, diversity: 90, complexity: 85, energy: 80, atmosphere: 75,
+        channels: { lead: true, alto: true, harmonic: true, bass: true, rhythm: true },
+        arranging: ['slow build', 'grand finale'], habits: 85,
+      });
+      helper.setConductorMode(true);
+    });
+    const prompt = h.buildSongPrompt();
+    expect(prompt).toMatch(/Performance character:/);
+    expect(prompt).toMatch(/high-energy drive/);
+    expect(prompt).toMatch(/intricate counterpoint/);
+    expect(prompt).toMatch(/Song structure \(\d+ bars total/);
+    expect(prompt).not.toMatch(/DJ Viktor/i);
+    expect(prompt).not.toMatch(/ukulele|slack key/i);
+  });
+
+  it('builds a vocal song prompt with separated lyrics and vocal direction in VOCALIZATION mode', async () => {
     const h = await makeHelper(helper => {
       helper.setGenerationMode('VOCALIZATION');
       helper.setInstruments(band({ lead: ch('Solo Female') }));
@@ -105,7 +150,8 @@ describe('Lyria 3.5 all-mode song prompts', () => {
     const prompt = h.buildSongPrompt();
     expect(prompt).toContain('song with vocals');
     expect(prompt).toContain('Vocals:');
-    expect(prompt).toContain('Midnight lights along the bay');
+    expect(prompt).toMatch(/Direction \(Vocals\)/);
+    expect(prompt).toContain('---\nLyrics:\n[Verse 1]\nMidnight lights along the bay');
   });
 
   it('routes record() directly to renderSong() instead of the retired live model', async () => {

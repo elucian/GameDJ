@@ -13,7 +13,7 @@ import { channelsOf, encodeMp3InWorker, encodeWav, planExport, type ExportFormat
 import { takeSongTicket } from './UserQuota';
 import { moodPhrase } from '../constants/moods';
 import { applyArrangingHabits, formForLength, type Formation, type PerformancePlanStage } from '../music/songForm';
-import { GENRE_SONG_BRIEF, VOICE_PERSONAS, describeVoice, fidelityLines, isVocalInstrument, pickOne } from '../music/vocabulary';
+import { GENRE_SONG_BRIEF, VOICE_PERSONAS, describeVoice, fidelityLines, isVocalInstrument, pickOne, stripInstrumentClauses } from '../music/vocabulary';
 import { djKnobBias, getDjKnobLimit, type DjPersonality } from '../music/djRules';
 import { clampChannelWeight, stageChannelWeight } from '../constants/channelWeights';
 
@@ -1722,10 +1722,17 @@ export class LiveMusicHelper extends EventTarget {
               .map(k => this.instruments[k].instrument);
           const who = stage.formation === 'full' ? 'full ensemble' : stage.formation === 'solo' ? `${players[0]} alone` : players.length > 1 ? `${players.slice(0, -1).join(', ')} and ${players[players.length - 1]}` : players.join('');
           const lead = stage.featured && stage.formation !== 'solo' && players.length > 1 ? `, ${this.instruments[stage.featured].instrument} leads` : '';
-          return `[${name}] bars ${from + 1}-${to}: ${who}${lead}; ${stage.cue || typeCue[stage.type || ''] || 'develop the theme'}.`;
+          // Since Lyria 3.5 renders the whole piece in one pass, bake the DJ's per-section knob flavor into each section cue
+          const stageKnobs = (stage.targets || [])
+              .filter(t => t.targetValue >= 0.7 && t.parameterName.toLowerCase() !== 'guidance')
+              .sort((a, b) => b.targetValue - a.targetValue)
+              .slice(0, 2)
+              .map(t => this.knobPhrase(t.parameterName));
+          const feel = stageKnobs.length ? `; ${stageKnobs.join(', ')}` : '';
+          return `[${name}] bars ${from + 1}-${to}: ${who}${lead}; ${stage.cue || typeCue[stage.type || ''] || 'develop the theme'}${feel}.`;
       });
       return [
-          `Arrangement by DJ ${dj.name}${dj.country ? ` (${dj.country})` : ''}, ${totalBars} bars in total. Follow these sections in order, with clear changes between them:`,
+          `Song structure (${totalBars} bars total — follow these sections in order with clear transitions):`,
           ...lines
       ];
   }
@@ -1820,64 +1827,163 @@ export class LiveMusicHelper extends EventTarget {
           out.push(`${s.label}: ${s.cues.join('; ')}.`);
           inserts.filter(x => x.after === s).forEach(x => out.push(`Then ${x.text}.`));
       });
-      return [`Performance plan by DJ ${dj.name}${dj.country ? ` (${dj.country})` : ''} (stage directions, never sung):`, ...out];
+      return ['Performance directions (instrumental and dynamic cues only — never sing these):', ...out];
   }
 
-  /** The text prompt for Lyria 3.5: song description in labelled lines, then the lyrics with section tags. */
+  /** Channel role label for the Lyria 3.5 instrument mix line. */
+  private songChannelRole(k: ChannelKey): string {
+      if (this.isLiraMode) {
+          return ({ lead: 'lead melody', alto: 'harmony', harmonic: 'orchestral backing', bass: 'brass', rhythm: 'percussion' } as Record<ChannelKey, string>)[k];
+      }
+      return ({ lead: 'lead melody', alto: 'countermelody', harmonic: 'chords', bass: 'bassline', rhythm: 'rhythm' } as Record<ChannelKey, string>)[k];
+  }
+
+  /** Formats active instrumental channels ordered by mix weight so Lyria 3.5 respects fader balance. */
+  private describeWeightedInstruments(instKeys: ChannelKey[]): string {
+      const sorted = [...instKeys].sort((a, b) => this.instruments[b].weight - this.instruments[a].weight);
+      return sorted.map(k => {
+          const ch = this.instruments[k];
+          const w = ch.weight;
+          const level = w >= 1.1 ? 'featured front' : w >= 0.75 ? 'prominent' : w >= 0.4 ? 'supporting' : 'subtle background';
+          return `${ch.instrument} (${level} ${this.songChannelRole(k)})`;
+      }).join(', ');
+  }
+
+  /**
+   * Translates all active initial knobs (including Guidance, Density, Brightness and Variation) into non-conflicting
+   * musical instructions weighted by each knob's position (0..2).
+   */
+  private describeKnobSettings(): string[] {
+      const active = Array.from(this.prompts.values())
+          .filter(p => p.weight > 0.15)
+          .sort((a, b) => b.weight - a.weight);
+      if (active.length === 0) return [];
+
+      // Resolve conflicting knob pairs by keeping whichever knob is turned higher
+      const dropped = new Set<string>();
+      for (const [a, b] of CONFLICTING_KNOBS) {
+          const ka = active.find(p => p.text.trim().toLowerCase() === a.toLowerCase());
+          const kb = active.find(p => p.text.trim().toLowerCase() === b.toLowerCase());
+          if (ka && kb) dropped.add((ka.weight >= kb.weight ? kb : ka).text.trim().toLowerCase());
+      }
+
+      const kept = active.filter(p => !dropped.has(p.text.trim().toLowerCase())).slice(0, 6);
+      const guidance = kept.find(p => p.text.trim().toLowerCase() === 'guidance');
+      const musical = kept.filter(p => p.text.trim().toLowerCase() !== 'guidance');
+
+      const out: string[] = [];
+      if (musical.length) {
+          const phrased = musical.map(p => {
+              const phrase = this.knobPhrase(p.text);
+              return p.weight >= 1.35 ? `strong ${phrase}` : p.weight < 0.6 ? `subtle ${phrase}` : phrase;
+          });
+          out.push(`Playing style & tone: ${phrased.join('; ')}.`);
+      }
+      if (guidance && guidance.weight >= 1.1) {
+          out.push(`Adherence: follow the specified ${this.style || this.genre} idiom and exact instrumentation closely.`);
+      }
+      return out;
+  }
+
+  /**
+   * Translates the active mode (DIVERSITY / QUALITY / VOCALIZATION) and DJ personality sliders into pure musical
+   * direction up front — since Lyria 3.5 renders the full song in one pass and cannot be steered live.
+   */
+  private describeModeAndDj(instrumental: boolean): string[] {
+      const dj = this.conductorMode ? this.djPersonality : null;
+      const lines: string[] = [];
+
+      if (this.generationMode === 'DIVERSITY') {
+          const highDiv = (dj?.diversity ?? 50) >= 65 || this.temperature >= 1.4;
+          lines.push(highDiv
+              ? 'Direction (Diversity): adventurous, evolving arrangement with strong section contrasts, solo/duet spotlights, inventive harmonic turns and expressive improvisation.'
+              : 'Direction (Diversity): varied phrasing, dynamic ensemble shifts between sparse and full sections, and creative melodic/rhythmic interplay.');
+      } else if (this.generationMode === 'QUALITY') {
+          lines.push('Direction (Quality): cohesive, polished studio production with pristine instrument separation, refined phrasing and faithful genre craft.');
+      } else if (!instrumental) {
+          lines.push('Direction (Vocals): clear, natural vocal delivery seated cleanly in front of a balanced accompaniment with breathing room between phrases.');
+      }
+
+      if (dj) {
+          const traits: string[] = [];
+          const energy = dj.energy ?? 50;
+          const complexity = dj.complexity ?? 50;
+          const atmosphere = dj.atmosphere ?? 50;
+          const eagerness = dj.eagerness ?? 50;
+          if (energy >= 70) traits.push('high-energy drive with bold dynamic peaks');
+          else if (energy <= 35) traits.push('calm, restrained, intimate dynamics');
+          if (complexity >= 70) traits.push('intricate counterpoint and ornate melodic detail');
+          else if (complexity <= 35) traits.push('clean, direct, uncluttered phrasing');
+          if (atmosphere >= 70) traits.push('lush spatial depth and warm room resonance');
+          else if (atmosphere <= 35) traits.push('tight, dry, punchy close-miked clarity');
+          if (eagerness >= 75) traits.push('lively momentum and brisk transitions from the opening bar');
+          else if (eagerness <= 35) traits.push('patient, unhurried unfolding with gradual transitions');
+          if (this.temperature >= 1.5) traits.push('exploratory improvisations and surprising musical twists');
+          else if (this.temperature <= 0.8) traits.push('steady, classic, predictable form');
+          if (traits.length) lines.push(`Performance character: ${traits.join('; ')}.`);
+      } else if (this.temperature >= 1.5) {
+          lines.push('Performance character: bold, exploratory improvisations and unexpected twists.');
+      } else if (this.temperature <= 0.8) {
+          lines.push('Performance character: steady, predictable phrasing and classic form.');
+      }
+
+      return lines;
+  }
+
+  /** The text prompt for Lyria 3.5: pure musical direction, weighted instrumentation, initial knobs, DJ plan, then lyrics. */
   public buildSongPrompt(): string {
       const keys = this.playingChannelKeys();
       // Without the voice mode the song is instrumental: the channel instruments are played, any voice on a channel is not sung
       const voiceKeys = this.voiceMode ? keys.filter(k => isVocalInstrument(this.instruments[k].instrument)) : [];
-      const instruments = keys.filter(k => !isVocalInstrument(this.instruments[k].instrument)).map(k => this.instruments[k].instrument);
+      const instKeys = keys.filter(k => !isVocalInstrument(this.instruments[k].instrument));
       const voices = voiceKeys.map(k => this.voicePrompt(this.instruments[k].instrument));
       const minutes = Math.max(0.5, Math.round(this.maxDurationMinutes * 2) / 2);
       const styleTag = !this.style || this.style.toLowerCase().includes(this.genre.toLowerCase()) ? (this.style || this.genre) : `${this.style} ${this.genre}`;
-      const knobs = Array.from(this.prompts.values())
-          .filter(p => p.weight > 0.3 && !['density', 'brightness', 'guidance', 'variation'].includes(p.text.trim().toLowerCase()))
-          .sort((a, b) => b.weight - a.weight).slice(0, 4).map(p => this.knobPhrase(p.text));
       const regional = this.regionalVocalStyle();
       const brief = GENRE_SONG_BRIEF[this.genre];
-      // Quality mode without any voice on stage: an instrumental piece, no singing and no lyrics
       const instrumental = voices.length === 0;
+      const hasInstruments = instKeys.length > 0;
       const lyricsGiven = !instrumental && !!this.lyricsText.trim() && !this.lyricsVowelsOnly;
-      // An instrumental with the DJ on follows the DJ's arrangement instead of a generic form
+      // An instrumental with the DJ on follows the DJ's section-by-section arrangement instead of a generic form
       const djPlan = instrumental ? this.djSongPlan(minutes) : null;
       // A song with voices and the DJ on: the DJ's performance plan for the singers and the band
       const vocalPlan = instrumental ? null : this.djVocalPlan(minutes);
 
+      // Keep genre feel pure: strip competing instrument names whenever explicit channels are selected
+      const soundFeel = brief
+          ? (hasInstruments ? stripInstrumentClauses(brief.sound) : brief.sound)
+          : this.genreReference
+              ? (hasInstruments ? stripInstrumentClauses(this.genreReference) : this.genreReference)
+              : '';
+
       const lines = [
           `Create a ${minutes}-minute ${styleTag} ${instrumental ? 'instrumental piece with no vocals' : 'song with vocals'}.`,
           `Genre: ${this.genre}. Style: ${this.style}.`,
-          ...fidelityLines(this.genre, this.style),
+          ...fidelityLines(this.genre, this.style, hasInstruments),
           this.mood && this.mood !== 'None' ? `Mood: ${moodPhrase(this.mood)}.` : '',
           `Tempo: ${this.bpm} BPM, ${this.meter} time. Key: ${this.key}.`,
-          instruments.length ? `Instruments (only these): ${instruments.join(', ')}.` : instrumental ? '' : 'A cappella: voices only, no instruments.',
+          hasInstruments
+              ? `Instruments (strictly only these, ordered by mix prominence): ${this.describeWeightedInstruments(instKeys)}.${this.instrumentsLocked ? ' Do not add any other instruments.' : ''}`
+              : instrumental ? '' : 'A cappella: voices only, no instruments.',
           voices.length ? `Vocals: ${voices.join('; ')}, ${this.voiceIntensityPhrase()}${regional ? `, ${regional}` : ''}${brief && !this.lyricsVowelsOnly ? `, ${brief.vocals}` : ''}.`
               : brief && !instrumental && !this.lyricsVowelsOnly ? `Vocals: ${brief.vocals}.` : '',
-          // The sound notes name typical instruments: with a fixed lineup they only describe the feel
-          brief ? `Sound: ${brief.sound}${instruments.length ? ' (describes the feel only, use just the instruments listed)' : ''}.` : this.genreReference ? `Sound: ${this.genreReference}.` : '',
-          knobs.length ? `Playing style: ${knobs.join(', ')}.` : '',
-          this.generationMode === 'DIVERSITY'
-              ? 'Approach: adventurous, varied phrasing, inventive harmonic turns and creative rhythmic interplay.'
-              : this.generationMode === 'QUALITY'
-                  ? 'Approach: cohesive, polished studio production with faithful genre phrasing.'
-                  : '',
-          this.temperature >= 1.5 ? 'Expression: bold, exploratory improvisations and unexpected twists.'
-              : this.temperature <= 0.8 ? 'Expression: steady, predictable phrasing and classic form.' : '',
-          djPlan ? '' : this.evolutionValue > 0 ? 'Arrangement: progressive, building and evolving.' : this.evolutionValue < 0 ? 'Arrangement: steady and minimal.' : '',
-          instrumental ? 'Clear, memorable melody with a developing arrangement, clean high fidelity mix. No singing, no spoken words.' : 'Clear, memorable sung melody, clean high fidelity mix.'
+          soundFeel ? `Sound feel: ${soundFeel}.` : '',
+          ...this.describeKnobSettings(),
+          ...this.describeModeAndDj(instrumental),
+          djPlan ? '' : this.evolutionValue > 0 ? 'Arrangement arc: progressive, building and evolving across sections.' : this.evolutionValue < 0 ? 'Arrangement arc: steady, restrained and minimal.' : '',
+          instrumental ? 'Production: clear, memorable melody, clean high-fidelity stereo mix. Instrumental only: no singing, no vocals, no spoken words.' : 'Production: clear, memorable sung melody, clean high-fidelity stereo mix.'
       ];
       const lyrics = this.lyricsText.trim();
       let words: string;
       if (djPlan) words = djPlan.join('\n');
       else if (instrumental) words = `Structure: ${formForLength('[Intro] -> [Theme A] -> [Theme B] -> [Development] -> [Theme A] -> [Outro]', minutes)}`;
       else if (this.lyricsVowelsOnly) words = 'Lyrics: wordless vocalise on open vowels (ah, oh, ooh), no words.';
-      else if (lyrics) words = `Language: ${this.lyricsLanguage}. Sing these lyrics exactly, clearly pronounced.\n\nLyrics:\n${lyrics}`;
+      else if (lyrics) words = `Language: ${this.lyricsLanguage}. Sing these lyrics verbatim with clear pronunciation.\n\n---\nLyrics:\n${lyrics}`;
       else words = `Language: ${this.lyricsLanguage}. Write original lyrics in ${this.lyricsLanguage}, sung clearly, fitting ${this.meter} time at ${this.bpm} BPM.\n`
           + `Structure: ${formForLength(brief?.form ?? '[Intro] -> [Verse 1] -> [Chorus] -> [Verse 2] -> [Chorus] -> [Outro]', minutes)}`;
-      if (lyricsGiven) lines.push(vocalPlan ? 'Follow the section order of the lyrics exactly, with the instrumental parts of the performance plan; no extra lyrics.'
+      if (lyricsGiven) lines.push(vocalPlan ? 'Follow the section order of the lyrics exactly, with the instrumental parts of the performance directions; no extra lyrics.'
           : 'Follow the section order of the lyrics exactly; add a short instrumental intro and outro, and no extra lyrics.');
-      return [...lines.filter(Boolean), ...(vocalPlan ? [vocalPlan.join('\n'), ''] : []), words].join('\n');
+      return [...lines.filter(Boolean), ...(vocalPlan ? ['', vocalPlan.join('\n')] : []), '', words].join('\n');
   }
 
   /** Asks the server to render the song with Lyria 3.5 and returns the interaction. */

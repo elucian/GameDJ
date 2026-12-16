@@ -980,6 +980,13 @@ export function getBandPool(genre: string, channel: keyof InstrumentSet): string
   return Array.from(all);
 }
 
+/** Instruments strictly from this genre's styles (used to enrich voice-mode pools without cross-genre bleed). */
+export function getGenreBandPool(genre: string, channel: keyof InstrumentSet): string[] {
+  const all = new Set<string>();
+  Object.values(MUSIC_DATA[genre]?.styles || {}).forEach(st => (st.instrumentPools[channel] || []).forEach(i => all.add(i)));
+  return Array.from(all);
+}
+
 const NON_MIXING_MODERN = ['Ambient', 'Gaming'];
 const GENRE_MAP_MODERN = ['Hip Hop', 'Jazz', 'Pop', 'Blues', 'Electronic', 'Rock', 'Ambient', 'Gaming'];
 const GENRE_MAP_TRADITIONAL = ['Classic', 'Opera', 'Marching', 'Renascentist', 'Victorian', 'Spiritual'];
@@ -1452,11 +1459,16 @@ export class TopToolbar extends LitElement {
       const channels = ['lead', 'alto', 'harmonic', 'bass', 'rhythm'] as const;
       const usedInstruments = new Set<string>();
 
-      // Lyria: orchestra/voice/choir pools for the genre. Band: the style pool, sometimes widened with the
-      // genre-wide pool so the DJ / dice roll can land on interesting combinations.
+      // Lyria / voice mode: combine the genre's Lyria orchestra/voice/small-ensemble pool with the active style and
+      // genre band pools so dice rolls and DJs have rich genre-specific instrument choices while vocals stay on lead/alto.
       const poolFor = (ch: typeof channels[number], widen: boolean): string[] => {
-          if (isLiraMode) return getLyriaPool(this.genre, ch);
           const stylePool = sig.instrumentPools[ch] || [];
+          if (isLiraMode) {
+              const voiceSlot = ch === 'lead' || ch === 'alto';
+              const genreBand = [...stylePool, ...getGenreBandPool(this.genre, ch)].filter(i => voiceSlot || !isVocalInstrument(i));
+              const merged = Array.from(new Set([...getLyriaPool(this.genre, ch), ...genreBand]));
+              return merged.length > 0 ? merged : (FALLBACK_POOLS[ch] || []);
+          }
           const pool = widen ? Array.from(new Set([...stylePool, ...getBandPool(this.genre, ch)])) : stylePool;
           return pool.length > 0 ? pool : (FALLBACK_POOLS[ch] || []);
       };

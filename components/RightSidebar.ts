@@ -12,7 +12,7 @@ import { uiSounds } from '../utils/UISounds';
 import { DURATION_STEPS, durationStepIndex } from '../constants/durations';
 import { CHANNEL_WEIGHT_MAX, clampChannelWeight } from '../constants/channelWeights';
 import './MasterVolumePanel'; // registers <master-volume-panel>
-import { MUSIC_DATA, getBandPool } from './TopToolbar';
+import { MUSIC_DATA, getBandPool, getGenreBandPool } from './TopToolbar';
 
 
 import { FALLBACK_POOLS, getLyriaPool, LYRIA_INSTRUMENTAL_POOLS, LEAD_VOICE_OPTIONS } from '../constants/instruments';
@@ -102,7 +102,12 @@ export class RightSidebar extends LitElement {
 
   private getBaseRecommended(channel: keyof InstrumentSet): string[] {
       if (this.slotTypes[channel].type === 'VOICE') return LEAD_VOICE_OPTIONS;
-      if (this.slotSource(channel) === 'Lyria') return getLyriaPool(this.genre, channel);
+      if (this.slotSource(channel) === 'Lyria') {
+          const voiceSlot = channel === 'lead' || channel === 'alto';
+          const lyria = getLyriaPool(this.genre, channel);
+          const genreBand = getGenreBandPool(this.genre, channel).filter(i => voiceSlot || !isVocalInstrument(i));
+          return Array.from(new Set([...lyria, ...genreBand]));
+      }
 
       const genreDef = MUSIC_DATA[this.genre];
       if (!genreDef) return FALLBACK_POOLS[channel] || [];

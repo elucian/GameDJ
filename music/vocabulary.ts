@@ -129,6 +129,11 @@ export function isGenericStyle(genre: string, style: string): boolean {
 /** Words that name an instrument in the genre text (to leave those parts out when the channels choose the instruments) */
 const INSTRUMENT_WORDS = /guitar|ukulele|violin|fiddle|tabla|sitar|balalaika|mandolin|drum|percussion|piano|flute|accordion|harp|banjo|bagpipe|pipes|whistle|bouzouki|\boud\b|dulcimer|zither|lute|bodhran|trumpet|horn|brass|organ|cello|bass|synth|marimba|xylophone|kora|djembe/i;
 
+/** Removes comma-separated clauses that name specific instruments, keeping feel/rhythm/harmony cues pure. */
+export function stripInstrumentClauses(text: string): string {
+    return text.split(',').map(p => p.trim()).filter(p => p && !INSTRUMENT_WORDS.test(p)).join(', ');
+}
+
 /** Short tags for the live (Lyria RealTime) prompt: it reads tags, not sentences. */
 export function fidelityTags(genre: string, style: string, withoutInstruments = false): string[] {
     const name = style && !style.toLowerCase().includes(genre.toLowerCase()) ? `${genre} ${style}` : (style || genre);
@@ -143,12 +148,13 @@ export function fidelityTags(genre: string, style: string, withoutInstruments = 
 }
 
 /** Sentences for the full-song prompt (Lyria 3.5): stay in the genre, and sound authentic for folk and traditional genres. */
-export function fidelityLines(genre: string, style: string): string[] {
+export function fidelityLines(genre: string, style: string, withoutInstruments = false): string[] {
     const name = style && !style.toLowerCase().includes(genre.toLowerCase()) ? `${genre} ${style}` : (style || genre);
     const lines = [`Stay strictly within ${name}: no crossover with other genres.`];
     if (isGenericStyle(genre, style)) lines.push(`The style is broad, so use the most typical, recognizable conventions of ${genre}.`);
     if (GENRE_AUTHENTICITY[genre]) {
-        lines.push(`Authenticity: play it as real traditional ${name} music, true to the tradition: ${GENRE_AUTHENTICITY[genre]}.`);
+        const auth = withoutInstruments ? stripInstrumentClauses(GENRE_AUTHENTICITY[genre]) : GENRE_AUTHENTICITY[genre];
+        lines.push(`Authenticity: play it as real traditional ${name} music${auth ? `, true to the tradition: ${auth}` : ''}.`);
         lines.push('Avoid modern pop, electronic or generic world-music fusion arrangements; no pop chord loops.');
     }
     return lines;
