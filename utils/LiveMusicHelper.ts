@@ -1579,6 +1579,14 @@ export class LiveMusicHelper extends EventTarget {
       return LiveMusicHelper.splitTitle(text);
   }
 
+  /** Generates a short, catchy title for an instrumental song (no lyrics). */
+  public async generateTitle(genre: string, lang: string, style?: string, mood?: string): Promise<string> {
+      const prompt = `Write a short, catchy instrumental song title (at most 5 words) in ${lang} for a ${genre}${style ? ` in ${style} style` : ''}${mood && mood !== 'None' ? ` with a ${mood} mood` : ''} at ${this.bpm} BPM in ${this.key}. Return ONLY the title text, with no quotes, labels, or extra commentary.`;
+      const text = await this.runLyricsModels(prompt);
+      if (text.startsWith('Error')) return '';
+      return text.split(/\r?\n/)[0].replace(/^\s*\**\s*TITLE\s*:\s*/i, '').replace(/^["'“”*]+|["'“”*]+$/g, '').trim();
+  }
+
   /** A title for lyrics that already exist (typed or written earlier), from the same model chain. */
   public async stop(resetToZero = false) {
     this.stopTimeTracking(); uiSounds.stopRewindSound();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DURATION_STEPS, MAX_SONG_SECS, MIN_SONG_SECS, dragSongSeconds, durationStepIndex } from '../constants/durations';
+import { DURATION_STEPS, MAX_SONG_SECS, MIN_SONG_SECS, MODE_DEFAULT_MINUTES, dragSongSeconds, durationStepIndex } from '../constants/durations';
 
 describe('DURATION_STEPS', () => {
   it('runs from 1:00 to 3:00 in 10 second steps', () => {
@@ -8,6 +8,12 @@ describe('DURATION_STEPS', () => {
     expect(DURATION_STEPS[6].label).toBe('2:00');
     expect(DURATION_STEPS[12]).toEqual({ label: '3:00', value: 3 });
     expect([MIN_SONG_SECS, MAX_SONG_SECS]).toEqual([60, 180]);
+  });
+
+  it('maps each primary mode to its default duration step', () => {
+    expect(DURATION_STEPS[durationStepIndex(MODE_DEFAULT_MINUTES.DIVERSITY)].label).toBe('1:30');
+    expect(DURATION_STEPS[durationStepIndex(MODE_DEFAULT_MINUTES.QUALITY)].label).toBe('2:00');
+    expect(DURATION_STEPS[durationStepIndex(MODE_DEFAULT_MINUTES.VOCALIZATION)].label).toBe('2:50');
   });
 });
 

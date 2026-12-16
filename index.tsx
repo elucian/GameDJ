@@ -15,7 +15,7 @@ import { VocalDialog } from './components/VocalDialog';
 import { DjPresetDialog } from './components/DjPresetDialog';
 import { Timeline } from './components/Timeline';
 import { getUserId, quotaStatus, recordUsage, reserveQuota, refundQuota, giveBackEarly, unrecordUsage } from './utils/UserQuota';
-import { DURATION_STEPS } from './constants/durations';
+import { MODE_DEFAULT_MINUTES } from './constants/durations';
 import { LiveMusicHelper } from './utils/LiveMusicHelper';
 import { STYLE_DESCRIPTORS, isVocalInstrument, chooseLyricsLanguage } from './music/vocabulary';
 import { chooseDjManifest, djEvolutionFor, type DjPersonality } from './music/djRules';
@@ -173,6 +173,18 @@ function main() {
   on(vocalDialog, 'request-lyrics-generation', (e) => {
     generateDialogLyrics(e.detail.genre, e.detail.lang);
   });
+
+  // Short title for an instrumental song rolled by the dice (no lyrics)
+  const generateDialogTitle = async (genre: string, dialogLang: string) => {
+    const lang: string = dialogLang === 'Auto' ? chooseLyricsLanguage(genre, topToolbar.musicStyle) : dialogLang;
+    const run = ++lyricsRun;
+    try {
+      const title = await liveMusicHelper.generateTitle(genre, lang, topToolbar.musicStyle, topToolbar.currentMood);
+      if (run !== lyricsRun || !title) return;
+      vocalDialog.songName = title;
+      pdjMidi.setMessage(`TITLE: ${title.toUpperCase()}`, 'info');
+    } catch { /* title is optional */ }
+  };
 
   on(vocalDialog, 'send-vocal-command', () => {
     // Lyria gets the voices as singer descriptions (one random artistic voice per selected voice); the dialog's
@@ -932,11 +944,11 @@ function main() {
       pdjMidi.setMessage(`MODE: ${mode}`, 'info');
 
       rightSidebar.voiceEnabled = mode === 'VOCALIZATION';
+      applyModeDuration(mode);
       if (mode === 'VOCALIZATION') {
-          // Switching to voice mode: if no song is present, automatically select voices and generate a song
+          // Switching to voice mode: select/place voices if needed, without auto-generating lyrics (Random generates them)
           vocalDialog.genre = topToolbar.genre;
           vocalDialog.musicStyle = topToolbar.musicStyle;
-          const hasSong = !!vocalDialog.vocalText.trim() || !!liveMusicHelper.lyricsText.trim();
           if (!vocalDialog.hasVoiceSetup && !vocalDialog.locked) {
               vocalDialog.randomizeForDj();
           }
@@ -949,9 +961,6 @@ function main() {
               vocalDialog.setVoices(solos, choir);
           } else {
               placeVoices();
-          }
-          if (!hasSong && !lyricsBusy) {
-              generateDialogLyrics(topToolbar.genre, vocalDialog.language);
           }
       } else {
           // Without the voice mode there are no voice instruments: the channels get the genre's recommended ones
@@ -993,6 +1002,14 @@ function main() {
   const barSeconds = () => beatsPerBar(topToolbar.meter) * 60 / Math.max(20, topToolbar.bpm);
   /** The Bars read-out shows the song length (DUR slider) in bars at the current tempo and meter. */
   const syncBars = () => { rightSidebar.bars = Math.max(1, Math.round(rightSidebar.durationMinutes * 60 / barSeconds())); };
+  /** Sets the default song duration for the active primary mode (Diversity 1:30, Quality 2:00, Voice 2:50). */
+  const applyModeDuration = (mode: MusicGenerationMode, ignoreLock = false) => {
+      if (!ignoreLock && rightSidebar.locks.manifest) return;
+      const mins = rightSidebar.setDuration(MODE_DEFAULT_MINUTES[mode], ignoreLock);
+      liveMusicHelper.setMaxDuration(mins);
+      timeline.maxDuration = mins * 60;
+      syncBars();
+  };
   on(topToolbar, 'tempo-state', ((e) => {
       const d = e.detail;
       rightSidebar.bpm = d.bpm; rightSidebar.bpmMin = d.min; rightSidebar.bpmMax = d.max;
@@ -1007,7 +1024,8 @@ function main() {
   on(leftSidebar, 'randomize', async () => {
       cancelAutoLoop();
       if (liveMusicHelper.playbackState !== 'stopped') return;
-      // Keep the currently selected DJ on deck and roll everything using its preferences (styles, instruments, channels, knobs, evolution)
+      // Keep the currently selected DJ and primary mode: Random obeys the active mode and never changes it
+      const currentMode: MusicGenerationMode = leftSidebar.primaryMode;
       djRequest++; // a DJ plan still being prepared is dropped
       const dj = liveMusicHelper.djPersonalityInfo;
       const djName = (dj?.name || 'DJ').toUpperCase();
@@ -1034,14 +1052,11 @@ function main() {
       vocalDialog.genre = topToolbar.genre;
       vocalDialog.musicStyle = topToolbar.musicStyle;
 
-      // 3. Duration and evolution follow the DJ's character unless the manifest is locked
+      // 3. Duration defaults to the active mode (Diversity 1:30, Quality 2:00, Voice 2:50) and evolution follows the DJ
       if (!rightSidebar.locks.manifest) {
-          const steps = DURATION_STEPS;
-          const mins = rightSidebar.setDuration(steps[Math.floor(Math.random() * steps.length)].value);
-          liveMusicHelper.setMaxDuration(mins); timeline.maxDuration = mins * 60;
+          applyModeDuration(currentMode);
           const evo = djEvolutionFor(dj);
           rightSidebar.setEvolution(evo);
-          syncBars();
       }
       const currentEvo = rightSidebar.evolution;
       liveMusicHelper.setEvolution(currentEvo);
@@ -1055,7 +1070,7 @@ function main() {
       
       if (!rsLocks.manifest && !rsLocks.channels) {
           const keep = chooseDjManifest(topToolbar.genre, dj?.channels, dj?.complexity);
-          if (liveMusicHelper.generationMode === 'VOCALIZATION') {
+          if (currentMode === 'VOCALIZATION') {
               const { solos, choir } = vocalDialog.getVoices();
               if (solos.length && !keep.includes(LYRIA_VOICE_CHANNELS.solo)) keep.push(LYRIA_VOICE_CHANNELS.solo);
               if (choir !== 'None' && !keep.includes(LYRIA_VOICE_CHANNELS.choir)) keep.push(LYRIA_VOICE_CHANNELS.choir);
@@ -1066,16 +1081,38 @@ function main() {
       }
 
       // Knobs take the values that suit the new genre, style, and the selected DJ's preferences
-      if (liveMusicHelper.generationMode !== 'VOCALIZATION') {
+      if (currentMode !== 'VOCALIZATION') {
           liveMusicHelper.applyGenreKnobs();
       }
       
-      // Voice master mode off: the dice never leave voice instruments behind
-      replaceVocalInstruments();
+      // 5. Strictly preserve the user's primary mode (never change it on Random)
+      liveMusicHelper.setGenerationMode(currentMode);
+      leftSidebar.primaryMode = currentMode;
+      rightSidebar.voiceEnabled = currentMode === 'VOCALIZATION';
 
-      // 5. The primary mode is the user's: the dice never change it. Voice channels are assigned only in voice mode.
-      const newMode: MusicGenerationMode = leftSidebar.primaryMode;
-      placeVoices();
+      if (currentMode === 'VOCALIZATION') {
+          // Voice mode: select voices (unless locked) and generate fresh lyrics + title
+          if (!vocalDialog.locked) vocalDialog.randomizeForDj();
+          const { solos, choir } = vocalDialog.getVoices();
+          if (!rsLocks.channels && (solos.length > 0 || choir !== 'None')) {
+              const voiced = applyDialogVoices(solos, choir);
+              replaceVocalInstruments(voiced, true);
+              liveMusicHelper.setVoiceCast(solos);
+          } else {
+              placeVoices();
+          }
+          generateDialogLyrics(topToolbar.genre, vocalDialog.language);
+      } else {
+          // Non-voice modes (DIVERSITY / QUALITY): erase lyrics and voice settings, replace vocal instruments, and create a song title
+          lyricsRun++;
+          timeline.lyricsFailed = false;
+          vocalDialog.resetSong();
+          liveMusicHelper.setLyrics('', undefined, false);
+          liveMusicHelper.setVoiceCast([]);
+          replaceVocalInstruments([], true);
+          generateDialogTitle(topToolbar.genre, vocalDialog.language);
+      }
+
       // Every channel ends with an instrument (rolled again if needed) or disappears from the manifest
       rightSidebar.finalizeDiceChannels();
       const hasVocalsInOutput = (Object.values(rightSidebar.settings) as ChannelState[]).some(ch => ch.visible !== false && isVocalInstrument(ch.instrument));
@@ -1093,7 +1130,7 @@ function main() {
       applyGenreReference(true);
       liveMusicHelper.generatePerformancePlan();
 
-      pdjMidi.setMessage(`DICE (DJ ${djName}): ${topToolbar.genre}, ${topToolbar.musicStyle} (${newMode})`, 'info');
+      pdjMidi.setMessage(`DICE (DJ ${djName}): ${topToolbar.genre}, ${topToolbar.musicStyle} (${currentMode})`, 'info');
       
       setTimeout(() => { leftSidebar.isShuffling = false; }, 800);
   });
@@ -1123,13 +1160,14 @@ function main() {
       timeline.resetHistory(true);
       rightSidebar.reset(); 
       pdjMidi.reset(); 
-      // Power: reset the song (lyrics, title, voices, recording), voice off and primary mode DIVERSITY
+      // Power: reset the song (lyrics, title, voices, recording) and switch primary mode to middle (QUALITY, 2:00)
       lyricsRun++;
       timeline.lyricsFailed = false;
       vocalDialog.resetSong();
       liveMusicHelper.setLyrics('', undefined, false);
       liveMusicHelper.setVoiceCast([]);
-      voiceOffToDiversity(true);
+      voiceOffToDiversity(true, true);
+      applyModeDuration('QUALITY', true);
 
       // Favor the selected DJ's preferred style, mood, favorite instruments, channels, evolution and knobs
       djPicksOwnStyle(dj, !dj?.curious && !!dj?.homeStyles?.length);

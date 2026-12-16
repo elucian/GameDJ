@@ -1,3 +1,5 @@
+import type { MusicGenerationMode } from '../types';
+
 /** 13 stops: 12 equal intervals of 10 seconds from 1:00 to 3:00 (values in minutes) */
 export const SONG_STEP_SECS = 10;
 export const DURATION_STEPS = Array.from({ length: 13 }, (_, i) => {
@@ -6,6 +8,13 @@ export const DURATION_STEPS = Array.from({ length: 13 }, (_, i) => {
 });
 export const MIN_SONG_SECS = DURATION_STEPS[0].value * 60;
 export const MAX_SONG_SECS = DURATION_STEPS[DURATION_STEPS.length - 1].value * 60;
+
+/** Default song duration (minutes) for each primary mode: Diversity 1:30, Quality 2:00, Voice 2:50 (~2.8 min). */
+export const MODE_DEFAULT_MINUTES: Record<MusicGenerationMode, number> = {
+    DIVERSITY: 1.5,
+    QUALITY: 2.0,
+    VOCALIZATION: 170 / 60,
+};
 
 /** The step a length (minutes) lands on: the first step at least that long, the longest step beyond the range. */
 export function durationStepIndex(mins: number): number {

@@ -31,10 +31,12 @@ export function setupChannels(app: App) {
       });
       leftSidebar.hasVocalInstrument = vocalInManifest;
 
-      // A voice just came on stage (preset, locked channels, Voice dialog): the voice becomes the primary mode.
-      // Only on the change, so switching the mode off yourself afterwards is respected.
+      // A voice just came on stage (manual pick, Voice dialog): the voice becomes the primary mode.
+      // Never auto-switch mode while Dice (isShuffling) or Reset (isResetting) is running.
       const voiceOnStage = (Object.values(detail) as ChannelState[]).some(ch => ch.visible !== false && ch.active && isVocalInstrument(ch.instrument));
-      if (voiceOnStage && !act.songsAvailable()) {
+      if (leftSidebar.isShuffling || leftSidebar.isResetting) {
+          hadVoiceOnStage = voiceOnStage;
+      } else if (voiceOnStage && !act.songsAvailable()) {
           // No songs left: a voice cannot be sung, it leaves the stage
           hadVoiceOnStage = false;
           if (app.liveMusicHelper.generationMode === 'VOCALIZATION') act.leaveVoiceMode(); else act.replaceVocalInstruments([], true);
